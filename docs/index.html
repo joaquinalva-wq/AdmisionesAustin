@@ -1581,6 +1581,10 @@ function esc(v){
 }
 
 const ESTADOS = ['contactado','hermanos','citado','entrevistado','eoe_ingles','pendiente_dg','postulado','matriculado','nuevo','lista de espera','rechazado_eoe','desiste','no_queremos'];
+// Estados ANTERIORES a la entrevista: desde cualquiera de ellos, cargar un día y una
+// hora significa que la entrevista pasó a estar agendada, así que el estado acompaña.
+// 'nueva' no se usa más, pero sigue apareciendo en fichas y historiales viejos.
+const ESTADOS_PRE_ENTREVISTA = ['nueva','contactado','hermanos'];
 const EL = {nueva:'Nueva consulta',contactado:'Contactado',hermanos:'Hermanos / Personal',citado:'Citado entrevista',entrevistado:'Entrevistado',postulado:'Postulado',eoe_ingles:'EOE / Inglés',pendiente_dg:'Pend. Dir. General',rechazado_eoe:'Rechazado EOE',matriculado:'Matriculado',nuevo:'Nuevo alumno','lista de espera':'Lista de espera',desiste:'Desiste',no_queremos:'No queremos'};
 const ECLS = {nueva:'bg-n',contactado:'bg-co',citado:'bg-ci',entrevistado:'bg-en',postulado:'bg-po',eoe_ingles:'bg-eoe',pendiente_dg:'bg-dg',rechazado_eoe:'bg-reoe',matriculado:'bg-ma',nuevo:'bg-nu','lista de espera':'bg-es',desiste:'bg-de',no_queremos:'bg-de'};
 const EPCLS = {nueva:'ph-n',contactado:'ph-co',citado:'ph-ci',entrevistado:'ph-en',postulado:'ph-po',eoe_ingles:'ph-eoe',pendiente_dg:'ph-dg',rechazado_eoe:'ph-reoe',matriculado:'ph-ma',nuevo:'ph-nu','lista de espera':'ph-es',desiste:'ph-de',no_queremos:'ph-de'};
@@ -1929,7 +1933,7 @@ async function procesarInbox(){
           if(porEmail){
             ficha.notas.push({txt:'El link que usó la familia apuntaba a una ficha que ya no existe (id '+p.id+'). Se reconoció a la familia por el mail '+(p.email||'')+'.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
           }
-          agendarEntrevista(ficha);
+          agendarEntrevista(ficha, true);
           nuevos++;
         } else if(p.email){
           // Ni por id ni por email. La entrevista existe igual: la familia tiene el mail de
@@ -1948,7 +1952,7 @@ async function procesarInbox(){
           };
           DB.postulantes.unshift(ficha2);
           DB.pendingNotif.push(ficha2.id);
-          agendarEntrevista(ficha2);
+          agendarEntrevista(ficha2, true);
           nuevos++;
         } else {
           // Sin mail no hay con qué identificarla. Queda en la bandeja para que la vea el staff.
@@ -1996,7 +2000,7 @@ async function procesarInbox(){
           DB.postulantes.unshift(ficha);
           DB.pendingNotif.push(ficha.id);
         }
-        agendarEntrevista(ficha);
+        agendarEntrevista(ficha, true);
         nuevos++;
         return;
       }
@@ -2025,7 +2029,7 @@ async function procesarInbox(){
       // Admisiones. Antes dependía de que el navegador de la familia completara reservarTurno
       // al enviar el formulario —poco confiable— y por eso muchos 'citado' nunca aparecían en
       // el calendario. crearEventoEntrevista es idempotente, así que no duplica si ya existía.
-      if(nuevo.entFecha && nuevo.entHora) agendarEntrevista(nuevo);
+      if(nuevo.entFecha && nuevo.entHora) agendarEntrevista(nuevo, true);
       nuevos++;
     });
     // Un documento se borra de la bandeja sólo si TODOS sus registros se pudieron aplicar.
@@ -2695,6 +2699,37 @@ function migDGNoReenviarBacklog(){
   saveDB();
 }
 
+// Repara las fichas que quedaron con la entrevista cargada pero el estado atrás:
+// día y hora escritos y el embudo todavía en «Contactado» o «Hermanos». Las dejó así
+// «Guardar fecha», que hasta ahora no movía el estado. En pantalla eso se veía como
+// una ficha que anunciaba «Sin entrevista agendada» y mostraba la fecha abajo, y el
+// pop-up que pregunta cómo salió la entrevista —que exige 'citado'— no las tomaba:
+// la entrevista existía, se hacía, y el sistema no la registraba nunca.
+//
+// Sin bandera de "ya hecho", igual que migNormalizarCursos: la condición misma es la
+// guarda —una vez movida a 'citado' la ficha deja de matchear— y además corre después
+// de que baja la nube, que es cuando están todas las fichas.
+//
+// Solo las que todavía no tienen resultado: si ya hay resultado, el estado siguió su
+// camino por otro lado y moverlo sería retroceder.
+function migFechaSinCitado(){
+  let n=0;
+  (DB.postulantes||[]).forEach(function(p){
+    if(!p || !p.entFecha || p.entResultado) return;
+    if(ESTADOS_PRE_ENTREVISTA.indexOf(p.estado) === -1) return;
+    const previo = p.estado;
+    p.estado = 'citado';
+    p.ultAccion = today();
+    p.hist = p.hist||[];
+    p.hist.push({e:'citado', f:today(), auto:true, nota:'tenía la entrevista cargada y el estado atrás'});
+    const ahora = new Date();
+    p.notas = p.notas||[];
+    p.notas.push({txt:'El sistema corrigió el estado: esta ficha tenía la entrevista del '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+' cargada pero seguía en «'+(EL[previo]||previo)+'». Pasó a «Citado entrevista».',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
+    n++;
+  });
+  if(n){ saveDB(); toast('✓ '+n+' entrevista'+(n!==1?'s':'')+' que estaba'+(n!==1?'n':'')+' cargada'+(n!==1?'s':'')+' pero sin pasar a «Citado» quedó'+(n!==1?'aron':'')+' corregida'+(n!==1?'s':''),'ok'); }
+}
+
 // Deja escrita la forma canónica de cada sección en el padrón y en las fichas de
 // admisiones. Una sección mal escrita ("3º A Prim" con ordinal masculino, o "3ro A")
 // no coincide con SCHOOL_CURSOS: el alumno no sumaba en la ocupación de su curso ni
@@ -2729,19 +2764,15 @@ function runMigrations(){
   migDGSegundoMail();
   migLimpiarBloqueosHuerfanos();
   migNormalizarCursos();
-  if(DB.config.mig_contactado_v1) return;
-  let changed=0;
-  DB.postulantes.forEach(p=>{
-    if(p.estado==='citado'||p.estado==='postulado'){
-      p.estado='contactado';
-      p.ultAccion=today();
-      p.hist=p.hist||[];
-      p.hist.push({e:'contactado',f:today(),auto:true,nota:'migración jul-2026'});
-      changed++;
-    }
-  });
-  DB.config.mig_contactado_v1=true;
-  if(changed>0){ saveDB(); toast(`✓ ${changed} postulantes actualizados a Contactado`,'ok'); }
+  migFechaSinCitado();
+  // Acá vivía `mig_contactado_v1`: una migración puntual de julio-2026 que pasaba TODOS
+  // los 'citado' y 'postulado' a 'contactado' de una sola vez. Su trabajo ya está hecho
+  // hace meses, pero la guarda era una bandera en `DB.config`, y esa bandera viaja en el
+  // documento de la nube: si alguna vez se perdía o alguien entraba con la config en
+  // blanco, la migración volvía a correr y tiraba el embudo entero para atrás —pipeline
+  // de cientos de familias a «Contactado», guardado en la nube, sin forma de volver.
+  // Se saca: código muerto que solo podía hacer daño. La bandera queda en la config, no
+  // molesta a nadie.
 }
 function renderPanel(){ runMigrations(); checkPendienteDG(); renderDashboard(); updateSidebarBadges(); }
 
@@ -5870,6 +5901,22 @@ function confirmarResultado(id){
   renderAdminCal(); renderEntAdminLista('proximas'); renderDashboard(); updateSidebarBadges();
 }
 
+// Guardar una fecha ES agendar la entrevista, así que el estado del embudo tiene que
+// acompañar al dato. Antes esto escribía fecha y hora y dejaba el estado donde estaba:
+// una ficha en «Contactado» —el estado de la familia que dijo «la agendo más adelante»—
+// se quedaba ahí con la fecha cargada, y el resultado era una ficha que mostraba
+// «Sin entrevista agendada» y abajo el día y la hora al mismo tiempo. Peor: el pop-up
+// que pregunta cómo salió la entrevista exige estado 'citado', así que esa entrevista
+// no se le iba a preguntar a nadie nunca. Desde afuera parecía que el caso «se volvía
+// para atrás» solo.
+//
+// Solo avanzan los estados previos a la entrevista. Una ficha ya entrevistada,
+// postulada o matriculada que corrige el día NO retrocede a 'citado'.
+//
+// El mail de confirmación no sale solo: se pregunta. La familia puede haber elegido
+// ella misma el turno desde el link de auto-reserva —y en ese caso ya recibió la
+// confirmación que manda el Apps Script—, así que mandarlo de oficio sería el segundo
+// mail sobre el mismo tema.
 function guardarFechaDesdeDetalle(id){
   const p=DB.postulantes.find(x=>x.id===id); if(!p) return;
   const f=document.getElementById('det-entf-'+id);
@@ -5877,15 +5924,41 @@ function guardarFechaDesdeDetalle(id){
   const fechaVieja=p.entFecha, horaVieja=p.entHora;
   if(f&&f.value) p.entFecha=f.value;
   if(h&&h.value) p.entHora=h.value;
+  if(!p.entFecha){ toast('Cargá el día de la entrevista antes de guardar','err'); return; }
   // Si cambió de turno, liberar el que tenía reservado antes (si no, quedaría un
   // horario muerto en el formulario público, ahora invisible en el calendario).
   if(fechaVieja && horaVieja && (fechaVieja!==p.entFecha || horaVieja!==p.entHora)){
     liberarTurnoEntrevista(fechaVieja, horaVieja);
   }
+  const avanzo = ESTADOS_PRE_ENTREVISTA.indexOf(p.estado) !== -1;
+  const estadoPrevio = p.estado;
+  if(avanzo){
+    p.estado = 'citado';
+    p.entResultado = '';
+    p.hist = p.hist||[];
+    p.hist.push({e:'citado', f:today(), nota:'fecha cargada a mano desde la ficha'});
+    const ahora = new Date();
+    p.notas = p.notas||[];
+    p.notas.push({txt:'Se cargó a mano la entrevista del '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+'. El caso pasó de «'+(EL[estadoPrevio]||estadoPrevio)+'» a «Citado entrevista».',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
+  }
   agendarEntrevista(p);
   p.ultAccion=today();
-  saveDB(); toast('Fecha de entrevista guardada — el turno quedó bloqueado','ok');
+  saveDB();
+  toast(avanzo ? '✓ Entrevista agendada — el caso pasó a «Citado entrevista» y el turno quedó bloqueado'
+               : 'Fecha de entrevista guardada — el turno quedó bloqueado','ok');
   updateSidebarBadges(); renderDashboard(); openDetalle(id);
+  // Después de refrescar, para que la ficha ya se vea en su estado nuevo mientras
+  // se decide el mail.
+  if(avanzo && p.email &&
+     confirm('¿Le mandamos a la familia el mail de confirmación de la entrevista?\n\n'+
+             p.alumno+' — '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+'\n\n'+
+             'Si la familia eligió este turno desde el link de auto-reserva, ya recibió la confirmación: en ese caso, Cancelar.')){
+    enviarMailAdmin(p,'citado',function(ok,mode){
+      if(ok && mode==='mailto') toast('Abriendo tu correo con la confirmación...','info');
+      else if(ok) toast('✓ Confirmación enviada a '+p.padre,'ok');
+      else toast('No se pudo enviar la confirmación. Revisá la configuración del Apps Script.','err');
+    });
+  }
 }
 
 // Borra una entrevista que todavía no ocurrió, para cuando la familia avisa que no puede
@@ -5935,10 +6008,18 @@ function borrarEntrevista(id, desdeModal){
 }
 
 // Agenda la entrevista: bloquea el horario y pide al Apps Script que cree el evento
-// en el calendario de Admisiones. Lo segundo depende de que el Apps Script tenga la
-// acción 'crearEventoEntrevista'; si todavía no la tiene, el pedido se ignora solo y
-// el resto sigue funcionando igual (el botón manual del detalle no depende de esto).
-function agendarEntrevista(p){
+// en el calendario de Admisiones.
+//
+// Lo segundo se pedía y no se miraba nunca. Si el Apps Script no podía abrir el
+// calendario, el turno quedaba reservado en el sistema y en el calendario de nadie,
+// sin una sola señal en pantalla: la ficha decía que la entrevista existía y en el
+// Google Calendar de Admisiones no estaba. Ahora el fallo se avisa y, además, queda
+// escrito en la ficha — el que ve el cartel no siempre es el que después busca la
+// entrevista en su agenda.
+//
+// `silencioso` lo usa el drenaje de la bandeja, que agenda varias entrevistas de un
+// tirón: ahí la nota en la ficha alcanza y el cartel sería una lluvia de avisos.
+function agendarEntrevista(p, silencioso){
   if(!p || !p.entFecha) return;
   bloquearTurno(p.entFecha, p.entHora, p.alumno);
   if(!p.entHora || !DB.config.appsScriptUrl) return;
@@ -5946,7 +6027,17 @@ function agendarEntrevista(p){
     alumnoId:p.id, alumno:p.alumno||'', curso:p.curso||'', nivel:p.nivel||'', anio:p.anio||'',
     padre:p.padre||'', email:p.email||'', tel:p.tel||'',
     fecha:p.entFecha, hora:p.entHora, lugar:LUGAR_ENTREVISTA
-  });
+  }).then(function(r){
+    if(r && r.ok) return;
+    const motivo = (r && r.error) ? String(r.error) : 'el Apps Script no respondió';
+    const ahora = new Date();
+    p.notas = p.notas||[];
+    p.notas.push({txt:'⚠ El turno quedó reservado, pero el evento NO se pudo crear en el Google Calendar de Admisiones ('+motivo+'). Agregalo a mano con el botón «📅 Agregar a Google Calendar» de esta ficha.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
+    saveDB();
+    if(!silencioso){
+      toast('⚠ La entrevista quedó guardada, pero no se pudo crear el evento en el Google Calendar de Admisiones. Usá «📅 Agregar a Google Calendar» en la ficha.','err');
+    }
+  }).catch(function(){});
 }
 
 // Reserva el horario para que no lo tome una familia desde el formulario público.
