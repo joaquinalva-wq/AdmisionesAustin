@@ -1377,11 +1377,17 @@ td{padding:10px 14px;font-size:12.5px;color:var(--tx);vertical-align:middle}
             <div class="cbox-t"><span class="env-paso">1</span> ¿A quiénes les mando?</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               <span id="env-filtros"></span>
+              <select class="fsel2" id="env-inact" onchange="renderEnviosLista()">
+                <option value="">Con o sin movimiento</option>
+                <option value="7">Frenados hace +7 días</option>
+                <option value="15">Frenados hace +15 días</option>
+                <option value="30">Frenados hace +30 días</option>
+              </select>
               <input class="fsrch" id="env-q" placeholder="🔍 Buscar..." oninput="renderEnviosLista()">
               <button class="btn btn-out btn-sm" onclick="limpiarFiltrosEnvios()">Limpiar</button>
             </div>
           </div>
-          <div class="env-hint">Los filtros se combinan: <strong>K3 + K4 + Matriculado</strong> son los matriculados de esas dos salas. Mientras no elijas ningún filtro la lista queda vacía, para que nadie le mande un mail a la base entera sin querer.</div>
+          <div class="env-hint">Los filtros se combinan: <strong>K3 + K4 + Matriculado</strong> son los matriculados de esas dos salas. Mientras no elijas ningún filtro la lista queda vacía, para que nadie le mande un mail a la base entera sin querer. <strong>Frenados hace +N días</strong> recorta ese grupo a los que hace tiempo no se mueven — por sí solo no abre la lista, siempre hay que elegir antes un estado o un curso.</div>
         </div>
 
         <div class="cbox" style="margin-bottom:14px">
@@ -1415,7 +1421,7 @@ td{padding:10px 14px;font-size:12.5px;color:var(--tx);vertical-align:middle}
             </div>
           </div>
           <table>
-            <thead><tr><th style="width:36px"></th><th>Estudiante</th><th>Curso</th><th>Estado</th><th>Familia</th><th>Email</th><th>Último envío</th></tr></thead>
+            <thead><tr><th style="width:36px"></th><th>Estudiante</th><th>Curso</th><th>Estado</th><th>Familia</th><th>Email</th><th>Sin contacto</th><th>Último envío</th></tr></thead>
             <tbody id="env-tb"></tbody>
           </table>
         </div>
@@ -1698,6 +1704,7 @@ let DB = {
     hermanos:{subj:'Postulación de {{alumno}} — circuito para familias Austin',body:'Hola {{padre}},\n\n¡Qué alegría recibir la postulación de {{alumno}}!\n\nComo ya son parte de la comunidad Austin, el proceso de admisión es más simple: no hace falta la entrevista de presentación del colegio, porque ya lo conocen.\n\nNos vamos a comunicar con ustedes en los próximos días para confirmar la vacante en {{curso}} y coordinar la documentación de ingreso.\n\nSi tenés cualquier consulta mientras tanto, escribinos a admisiones@austinebs-ah.edu.ar.\n\nUn abrazo,\nLaura Unamuno\nAdmisiones – Austin EBS'},
     citado_sin_fecha:{subj:'Recibimos tu postulación — elegí el día de tu entrevista',body:'Hola {{padre}},\n\n¡Gracias por postular a {{alumno}} en Austin Eco Bilingual School!\n\nRegistramos tu solicitud y vimos que preferís definir la fecha de la entrevista más adelante. Tu lugar en el proceso ya está reservado; sólo nos queda encontrar el momento que mejor les venga.\n\n▸ ELEGÍ EL DÍA Y HORARIO DE TU ENTREVISTA\nPodés reservar tu turno vos mismo/a, en menos de un minuto, desde este link:\n{{link_agenda_online}}\n\nLa entrevista dura aproximadamente {{duracion_entrevista}}. Si preferís, también podés escribirnos a admisiones@austinebs-ah.edu.ar o responder este mail y lo coordinamos juntos.\n\nMientras tanto, si querés ir conociendo el proyecto y los aranceles, están disponibles acá:\n{{link_drive}}\n\nQuedamos a disposición para lo que necesiten.\n\nUn saludo cordial,\nLaura Unamuno\nAdmisiones – Austin EBS'},
     entrevistado:{subj:'¡Gracias por la entrevista!',body:'Hola {{padre}},\n\nFue un gusto recibirlos y conocerlos. Estamos orgullosos de que nos contemplen para la elección escolar de {{alumno}}.\n\nPara seguir acompañándolos en el proceso, les pedimos que completen este breve formulario post entrevista:\nhttps://forms.gle/rsQwi9ps1chN2q8x5\n\nEn caso de querer avanzar, esperamos su confirmación por este medio.\n\nUn afectuoso saludo,\nAdmisiones – Austin EBS'},
+    entrevistado_recontacto:{subj:'Austin EBS — ¿Cómo siguen con la postulación de {{alumno}}?',body:'Hola {{padre}},\n\nHace un tiempo nos encontramos en la entrevista por la postulación de {{alumno}} y queríamos retomar el contacto.\n\nSabemos que la elección de colegio es una decisión importante y lleva su tiempo. Si siguen interesados, podemos avanzar con los próximos pasos cuando ustedes lo prefieran; y si cambiaron de planes, también nos sirve saberlo.\n\nAlcanza con responder este mail para contarnos cómo vienen. Quedamos a disposición para cualquier consulta.\n\nUn afectuoso saludo,\nLaura Unamuno\nAdmisiones – Austin EBS'},
     postulado:{subj:'Siguiente paso en el proceso de admisión',body:'Hola {{padre}},\n\nGracias por la postulación de {{alumno}}.\n\nEstamos muy contentos de acompañarlos en los pasos a seguir para continuar con la reserva de vacante. Podrán encontrar las tarifas en el siguiente enlace:\n{{link_drive}}\n\nEl proceso quedará confirmado una vez que recibamos el comprobante de pago de la reserva de vacante por este medio.\n\nUn afectuoso saludo,\nAdmisiones – Austin EBS'},
     eoe_ingles:{subj:'Próximo paso: entrevista en inglés y con el EOE',body:'Hola {{padre}},\n\nGracias por seguir avanzando en el proceso de admisión de {{alumno}} en Austin Eco Bilingual School.\n\nComo parte del proceso de ingreso, necesitamos coordinar una breve entrevista en inglés y con nuestro Equipo de Orientación Escolar (EOE). Nos comunicaremos a la brevedad para acordar el horario.\n\nQuedamos a disposición.\n\nSaludos cordiales,\nLaura Unamuno\nAdmisiones – Austin EBS'},
     matriculado:{subj:'¡Bienvenidos a la familia Austin EBS!',body:'Hola {{padre}},\n\nEstamos muy felices de confirmar que {{alumno}} ya se encuentra matriculado/a en Austin Eco Bilingual School. ¡Bienvenidos a la comunidad Austin!\n\nA continuación les indicamos los pasos a seguir para completar el proceso de matrícula:\n1. Abonar la reserva de vacante según las tarifas compartidas.\n2. Enviar el comprobante de pago a admisiones@austinebs-ah.edu.ar.\n3. Completar la documentación de ingreso que les enviaremos por separado.\n\nPara cualquier consulta, estamos a disposición.\n\nAdmisiones – Austin EBS'},
@@ -3167,6 +3174,7 @@ function renderPipeline(){
       <div class="pch ${EPCLS[e]}"><span class="pch-n" style="color:${ECOL[e]}">${EL[e]}</span><span class="pch-c" style="color:${ECOL[e]}">${ps.length}</span></div>
       <div class="pcb">
         ${ps.length===0?`<div style="font-size:11px;color:var(--tx3);padding:8px 5px;text-align:center">—</div>`:''}
+        ${e==='entrevistado'&&ps.length?`<button class="btn btn-sm btn-out" style="width:100%;margin-bottom:6px;font-size:10.5px;padding:4px 6px" onclick="event.stopPropagation();recontactoEntrevistados()" title="No manda nada: abre Envíos con esta columna ya cargada, para ver el mail y destildar a quien no corresponda">↻ Re-contactar — elegir a quiénes</button>`:''}
         ${e==='contactado'&&ps.length?`<button class="btn btn-sm btn-out" style="width:100%;margin-bottom:6px;font-size:10.5px;padding:4px 6px" onclick="event.stopPropagation();recontactoMasivo()" title="Manda la plantilla Contactado, personalizada, a todos los de esta columna">↻ Re-contactar a ${ps.length}</button>`:''}
         ${ps.map(p=>{
           const col=cohorteColor(p.anio);
@@ -3892,6 +3900,28 @@ function marcarRecontacto(p,tpl){
 // Re-contacto masivo de la columna Contactado. Personalizado de verdad — cada mail se arma
 // con fillV sobre su ficha, así que lleva el nombre del responsable y del alumno — pero sale
 // de una sola vez. Respeta el filtro que esté aplicado en el pipeline.
+// El equipo pedía re-contactar entrevistados "caso a caso": por eso este botón no manda
+// nada. Deja la solapa Envíos lista — la columna Entrevistado como grupo, la plantilla de
+// re-contacto elegida y la vista previa del mail real a la vista — y desde ahí se destilda
+// a quien no corresponda, o se recorta a los frenados hace más de N días.
+function recontactoEntrevistados(){
+  const f=_filtrosPipeline();
+  showV('envios');
+  mselSet('env-est',['entrevistado']);
+  // Los tres filtros que existen en las dos pantallas viajan tal cual, así "los
+  // entrevistados de K3" sigue siendo el mismo grupo de un lado y del otro.
+  mselSet('env-niv', f.niv||[]);
+  mselSet('env-anio', f.anio||[]);
+  mselSet('env-curso', f.curso||[]);
+  const q=document.getElementById('env-q'); if(q) q.value='';
+  const ia=document.getElementById('env-inact'); if(ia) ia.value='';
+  const sel=document.getElementById('env-tpl'); if(sel) sel.value='entrevistado_recontacto';
+  envioTplCambio();
+  // Sección y búsqueda no tienen equivalente en Envíos: callarlo dejaría creer que el
+  // grupo es el mismo que se estaba mirando en el embudo.
+  if((f.sec&&f.sec.length)||f.q) toast('El recorte por sección o búsqueda no viaja a Envíos: revisá la lista antes de mandar','info');
+}
+
 function recontactoMasivo(){
   if(!DB.config.appsScriptUrl){ toast('El envío masivo necesita el Apps Script configurado','err'); return; }
   const f=_filtrosPipeline();
@@ -4192,6 +4222,7 @@ const EMAIL_DISPARADOR={
   citado:'Automático al pasar a Citado, y cuando la familia reserva su entrevista por el calendario.',
   citado_sin_fecha:'Automático cuando la familia completa el formulario y elige "aún no sé" la fecha. Incluye el link genérico de auto-agenda.',
   entrevistado:'Automático al pasar a Entrevistado.',
+  entrevistado_recontacto:'Manual, desde la solapa Envíos (o el botón ↻ de la columna Entrevistado del embudo, que la deja preparada ahí). Se elige a quiénes, de a uno o a todos. Nadie cambia de estado.',
   postulado:'Automático al pasar a Postulado (a mano, por decisión de DG, o por vencimiento de las 48hs).',
   eoe_ingles:'Automático al pasar a EOE / Inglés.',
   matriculado:'Automático al pasar a Matriculado.',
@@ -4212,7 +4243,7 @@ const EMAIL_DISPARADOR={
 };
 
 const EMAIL_DESTINATARIO={
-  contactado:'Familia',hermanos:'Familia',citado:'Familia',citado_sin_fecha:'Familia',entrevistado:'Familia',postulado:'Familia',
+  contactado:'Familia',hermanos:'Familia',citado:'Familia',citado_sin_fecha:'Familia',entrevistado:'Familia',entrevistado_recontacto:'Familia',postulado:'Familia',
   eoe_ingles:'Familia',matriculado:'Familia','lista de espera':'Familia',
   desiste:'Familia',desiste_recontacto:'Familia',no_queremos:'Familia',
   seguimiento_entrevista:'Familia',recordatorio_entrevista:'Familia',no_asistio:'Familia',link_agenda:'Familia',nuevo:'Familia (onboarding)',
@@ -4227,19 +4258,19 @@ const MAIL_NUEVO_ALUMNO_TO='catering@austin-ebs.com.ar, geronimo.dominguez@austi
 
 // Nombre legible de cada plantilla que no es un estado del pipeline. Vive acá afuera para
 // que la vista de Plantillas y el aviso de guardado digan lo mismo y nadie vea la clave cruda.
-const TPL_LABELS={hermanos:'Hermanos / familiares del personal',citado_sin_fecha:'Citado — entrevista a confirmar',recordatorio_entrevista:'Recordatorio de entrevista',no_asistio:'No asistió a la entrevista',link_agenda:'Link para auto-agendar entrevista',desiste_recontacto:'Re-contacto a desistidos',admin_matriculado:'Notif. Administración (pasa a postulado)',dg_notif:'Notif. Dirección General (EOE aprueba)',notif_nuevo_alumno:'Aviso de alta — Nuevo alumno (áreas internas)',citacion_matriculados:'Citación de Matriculados',encuentro_matriculados:'Encuentro de matriculados — invitación',encuentro_recordatorio:'Encuentro de matriculados — recordatorio'};
+const TPL_LABELS={hermanos:'Hermanos / familiares del personal',citado_sin_fecha:'Citado — entrevista a confirmar',recordatorio_entrevista:'Recordatorio de entrevista',no_asistio:'No asistió a la entrevista',link_agenda:'Link para auto-agendar entrevista',entrevistado_recontacto:'Re-contacto a entrevistados',desiste_recontacto:'Re-contacto a desistidos',admin_matriculado:'Notif. Administración (pasa a postulado)',dg_notif:'Notif. Dirección General (EOE aprueba)',notif_nuevo_alumno:'Aviso de alta — Nuevo alumno (áreas internas)',citacion_matriculados:'Citación de Matriculados',encuentro_matriculados:'Encuentro de matriculados — invitación',encuentro_recordatorio:'Encuentro de matriculados — recordatorio'};
 
 // Plantillas que tiene sentido mandar a un grupo desde Envíos: las que van a la familia.
 // Quedan afuera las internas (Administración, DG, áreas internas), que no se le escriben
 // a una familia, y las de entrevista, que dependen de la fecha propia de cada ficha.
-const TPLS_ENVIO=['encuentro_matriculados','encuentro_recordatorio','citacion_matriculados','contactado','citado_sin_fecha','link_agenda','postulado','matriculado','nuevo','lista de espera','desiste_recontacto'];
+const TPLS_ENVIO=['encuentro_matriculados','encuentro_recordatorio','citacion_matriculados','contactado','entrevistado_recontacto','citado_sin_fecha','link_agenda','postulado','matriculado','nuevo','lista de espera','desiste_recontacto'];
 
 function renderEmails(){
   // Se listan todas las plantillas que el sistema puede enviar. Antes quedaban ocultas
   // no_queremos (envío manual) y no_asistio (al marcar que no llegaron): se podían
   // mandar pero no editar. Se siguen excluyendo rechazado_eoe y pendiente_dg, que son
   // estados internos sin mail a la familia, y seguimiento_entrevista, que no está conectada.
-  const allTpls=[...ESTADOS,'citado_sin_fecha','recordatorio_entrevista','no_asistio','link_agenda','desiste_recontacto','admin_matriculado','dg_notif','notif_nuevo_alumno','citacion_matriculados','encuentro_matriculados','encuentro_recordatorio'].filter(e=>!['seguimiento_entrevista','rechazado_eoe','pendiente_dg'].includes(e));
+  const allTpls=[...ESTADOS,'citado_sin_fecha','recordatorio_entrevista','no_asistio','link_agenda','entrevistado_recontacto','desiste_recontacto','admin_matriculado','dg_notif','notif_nuevo_alumno','citacion_matriculados','encuentro_matriculados','encuentro_recordatorio'].filter(e=>!['seguimiento_entrevista','rechazado_eoe','pendiente_dg'].includes(e));
   const labels={...EL,...TPL_LABELS};
   document.getElementById('email-tpls').innerHTML=allTpls.map(e=>{
     const dest=EMAIL_DESTINATARIO[e]||'Familia';
@@ -7277,18 +7308,25 @@ function renderEnvios(){
 
 // Sin ningún filtro la lista queda vacía a propósito: un envío masivo arranca eligiendo el
 // grupo, no con la base entera ya tildada esperando un click en Enviar.
+// "Frenados hace +N días" es un recorte, no un filtro que habilite la lista por sí solo:
+// elegirlo sin estado ni curso seguiría siendo un envío a toda la base, apenas más chico.
+function diasSinMovimiento(p){ return diasDesde(p.ultAccion||p.fecha); }
+
 function enviosFiltrados(){
   const q=(document.getElementById('env-q')?.value||'').trim().toLowerCase();
   const est=mselVals('env-est'), niv=mselVals('env-niv'), anio=mselVals('env-anio'), curso=mselVals('env-curso');
+  const inact=parseInt(document.getElementById('env-inact')?.value||'0')||0;
   if(!est.length&&!niv.length&&!anio.length&&!curso.length&&!q) return [];
   return DB.postulantes.filter(p=>
     enFiltro(p.estado,est)&&enFiltro(p.nivel,niv)&&enFiltro(p.anio,anio)&&enFiltro(p.curso,curso)&&
+    (!inact||diasSinMovimiento(p)>=inact)&&
     (!q||[p.alumno,p.padre,p.email,p.curso].some(v=>String(v||'').toLowerCase().includes(q)))
   ).sort((a,b)=>String(a.curso||'').localeCompare(String(b.curso||''))||String(a.alumno||'').localeCompare(String(b.alumno||'')));
 }
 
 function limpiarFiltrosEnvios(){
   const q=document.getElementById('env-q'); if(q) q.value='';
+  const ia=document.getElementById('env-inact'); if(ia) ia.value='';
   mselClear(['env-est','env-niv','env-anio','env-curso']);
   renderEnviosLista();
 }
@@ -7341,16 +7379,18 @@ function renderEnviosLista(){
   const cnt=document.getElementById('env-cnt');
   if(cnt) cnt.textContent = ps.length===0
     ? 'Elegí un filtro arriba para ver a quiénes les llega'
-    : `${conMail.length} familia${conMail.length!==1?'s':''} reciben el mail`+
+    : `${conMail.length} familia${conMail.length!==1?'s reciben':' recibe'} el mail`+
       (ps.length>conMail.length?` · ${ps.length-conMail.length} sin email cargado`:'');
   const sa=document.getElementById('env-sel-all'); if(sa) sa.checked=conMail.length>0;
   const tb=document.getElementById('env-tb');
   if(tb) tb.innerHTML = ps.length===0
-    ? `<tr><td colspan="7" style="text-align:center;color:var(--tx3);padding:28px;font-size:12.5px;line-height:1.7">Todavía no elegiste a nadie.<br>Combiná los filtros de arriba — por ejemplo <strong style="color:var(--tx2)">K3</strong> + <strong style="color:var(--tx2)">Matriculado</strong>.</td></tr>`
+    ? `<tr><td colspan="8" style="text-align:center;color:var(--tx3);padding:28px;font-size:12.5px;line-height:1.7">Todavía no elegiste a nadie.<br>Combiná los filtros de arriba — por ejemplo <strong style="color:var(--tx2)">K3</strong> + <strong style="color:var(--tx2)">Matriculado</strong>.</td></tr>`
     : ps.map(p=>{
         const mail=String(p.email||'').trim();
         const ult=(p.envios&&p.envios[k])||null;
         const col=ECOL[p.estado]||'var(--or)';
+        const dsm=diasSinMovimiento(p);
+        const dcol=dsm>=30?'#DC2626':dsm>=15?'#D97706':dsm>=7?'var(--tx2)':'var(--tx3)';
         return `<tr>
           <td>${mail?`<input type="checkbox" class="env-chk" data-id="${p.id}" checked>`:''}</td>
           <td><strong>${esc(p.alumno||'')}</strong></td>
@@ -7358,6 +7398,7 @@ function renderEnviosLista(){
           <td><span class="badge" style="background:${col}1A;color:${col}">${esc(EL[p.estado]||p.estado||'')}</span></td>
           <td>${esc(p.padre||'')}</td>
           <td>${mail?esc(mail):`<span style="font-size:11px;color:#DC2626">sin email — no le llega</span>`}</td>
+          <td><span style="font-size:11px;font-weight:${dsm>=15?'600':'400'};color:${dcol}">${dsm?`${dsm} días`:'hoy'}</span></td>
           <td><span style="font-size:11px;color:var(--tx3)">${ult?esc(fDate(ult.fecha))+(ult.n>1?` · ${ult.n} veces`:''):'—'}</span></td>
         </tr>`;
       }).join('');
@@ -7370,10 +7411,18 @@ function renderEnvioPreview(){
   const box=document.getElementById('env-prev'); if(!box) return;
   const k=document.getElementById('env-tpl')?.value||'';
   const tmpl=DB.emails[k];
+  if(!tmpl){ box.style.display='none'; return; }
   const ps=enviosFiltrados().filter(p=>String(p.email||'').trim());
-  if(!tmpl||!ps.length){ box.style.display='none'; return; }
-  const p=ps[0], ex=datosEncuentro();
   box.style.display='block';
+  // Antes la vista previa aparecía recién con el grupo armado, así que para leer el mail
+  // había que elegir primero a quiénes. Al revés: primero se lee, después se elige.
+  if(!ps.length){
+    box.innerHTML=`<div class="env-prev-h">Texto del mail — todavía sin familia elegida</div>
+      <div class="env-prev-s">${esc(tmpl.subj||'')}</div>
+      <pre class="env-prev-b">${esc(tmpl.body||'')}</pre>`;
+    return;
+  }
+  const p=ps[0], ex=datosEncuentro();
   box.innerHTML=`<div class="env-prev-h">Así le llega a ${esc(p.alumno||'')} · ${esc(p.email)}</div>
     <div class="env-prev-s">${esc(fillV(tmpl.subj,p,ex))}</div>
     <pre class="env-prev-b">${esc(fillV(tmpl.body,p,ex))}</pre>`;
@@ -7399,12 +7448,13 @@ function enviarMasivo(){
   const labels={...EL,...TPL_LABELS};
   const rep=ps.filter(p=>p.envios&&p.envios[k]).length;
   if(!confirm(`Se envía "${labels[k]||k}" a ${ps.length} familia${ps.length!==1?'s':''}.\n\n`
+    +`Asunto: ${fillV(tmpl.subj,ps[0],ex)}\n\n`
     +(k.indexOf('encuentro_')===0
         ? (ex?`Encuentro: ${fDate(ex.fecha)}${ex.hora?' a las '+ex.hora:''}\n\n`
              :`Encuentro: cada familia con la fecha que ya tiene guardada.\n\n`)
         : '')
     +`Cada mail sale con el nombre de su propia familia. Nadie cambia de estado.`
-    +(rep?`\n\n⚠ ${rep} ya habían recibido este mismo mail.`:'')
+    +(rep?`\n\n⚠ ${rep} ya ${rep===1?'había':'habían'} recibido este mismo mail.`:'')
     +`\n\n¿Enviar?`)) return;
   let n=0, ok=0;
   ps.forEach(p=>{
@@ -7440,12 +7490,12 @@ function exportEnviosExcel(){
   const cols=[
     {titulo:'Estudiante', ancho:30},{titulo:'Curso', ancho:24},{titulo:'Nivel', ancho:14},
     {titulo:'Ciclo', ancho:8},{titulo:'Estado', ancho:17},{titulo:'Familia', ancho:28},
-    {titulo:'Email', ancho:30},{titulo:'Teléfono', ancho:16},{titulo:'Último envío de este mail', ancho:22}
+    {titulo:'Email', ancho:30},{titulo:'Teléfono', ancho:16},{titulo:'Días sin contacto', ancho:17, tipo:'numero'},{titulo:'Último envío de este mail', ancho:22}
   ];
   const filas=ps.map(p=>{
     const u=p.envios&&p.envios[k];
     return [p.alumno||'',p.curso||'',p.nivel||'',String(p.anio||''),EL[p.estado]||p.estado||'',
-            p.padre||'',p.email||'',p.tel||'',u?fDate(u.fecha):''];
+            p.padre||'',p.email||'',p.tel||'',diasSinMovimiento(p),u?fDate(u.fecha):''];
   });
   descargarExcel('envios_'+today()+'.xlsx','Envíos',cols,filas);
 }
