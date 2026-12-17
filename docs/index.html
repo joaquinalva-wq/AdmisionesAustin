@@ -3175,7 +3175,7 @@ function renderPipeline(){
       <div class="pcb">
         ${ps.length===0?`<div style="font-size:11px;color:var(--tx3);padding:8px 5px;text-align:center">—</div>`:''}
         ${e==='entrevistado'&&ps.length?`<button class="btn btn-sm btn-out" style="width:100%;margin-bottom:6px;font-size:10.5px;padding:4px 6px" onclick="event.stopPropagation();recontactoEntrevistados()" title="No manda nada: abre Envíos con esta columna ya cargada, para ver el mail y destildar a quien no corresponda">↻ Re-contactar — elegir a quiénes</button>`:''}
-        ${e==='contactado'&&ps.length?`<button class="btn btn-sm btn-out" style="width:100%;margin-bottom:6px;font-size:10.5px;padding:4px 6px" onclick="event.stopPropagation();recontactoMasivo()" title="Manda la plantilla Contactado, personalizada, a todos los de esta columna">↻ Re-contactar a ${ps.length}</button>`:''}
+        ${e==='contactado'&&ps.length?`<button class="btn btn-sm btn-out" style="width:100%;margin-bottom:6px;font-size:10.5px;padding:4px 6px" onclick="event.stopPropagation();recontactoContactados()" title="No manda nada: abre Envíos con esta columna ya cargada, para ver el mail y destildar a quien no corresponda">↻ Re-contactar — elegir a quiénes</button>`:''}
         ${ps.map(p=>{
           const col=cohorteColor(p.anio);
           return `<div class="pcard${esInactivo(p)?' inactivo':''}" onclick="openDetalle(${p.id})" style="${esInactivo(p)?'':`border-left:3px solid ${col.c}`}">
@@ -3889,25 +3889,32 @@ function sendMailOnly(id){
 // ficha para que el pipeline muestre cuándo fue el último: sin eso, dos personas le escribían
 // lo mismo a la misma familia con días de diferencia y nadie se enteraba.
 function marcarRecontacto(p,tpl){
-  p.recontactos=(p.recontactos||0)+1;
-  p.ultRecontacto=today();
-  p.hist=p.hist||[];
-  p.hist.push({e:p.estado,f:today(),mailOk:true,nota:'re-contacto · plantilla "'+(EL[tpl]||tpl)+'"'});
+  anotarRecontacto(p,tpl);
   saveDB();
   if(typeof renderPipeline==='function' && document.getElementById('pcols')) renderPipeline();
 }
 
-// Re-contacto masivo de la columna Contactado. Personalizado de verdad — cada mail se arma
-// con fillV sobre su ficha, así que lleva el nombre del responsable y del alumno — pero sale
-// de una sola vez. Respeta el filtro que esté aplicado en el pipeline.
-// El equipo pedía re-contactar entrevistados "caso a caso": por eso este botón no manda
-// nada. Deja la solapa Envíos lista — la columna Entrevistado como grupo, la plantilla de
-// re-contacto elegida y la vista previa del mail real a la vista — y desde ahí se destilda
-// a quien no corresponda, o se recorta a los frenados hace más de N días.
-function recontactoEntrevistados(){
+// Solo escribe en la ficha. El envío desde Envíos guarda y repinta una sola vez al final:
+// un saveDB() por familia sobre un grupo de 40 eran 40 escrituras seguidas.
+function anotarRecontacto(p,tpl){
+  p.recontactos=(p.recontactos||0)+1;
+  p.ultRecontacto=today();
+  p.hist=p.hist||[];
+  p.hist.push({e:p.estado,f:today(),mailOk:true,nota:'re-contacto · plantilla "'+(EL[tpl]||TPL_LABELS[tpl]||tpl)+'"'});
+}
+
+// Re-contactar desde el embudo. Los dos botones — Contactado y Entrevistado — hacen lo
+// mismo: no mandan nada, dejan la solapa Envíos lista con esa columna como grupo, la
+// plantilla elegida y la vista previa del mail real a la vista.
+//
+// El de Contactado antes mandaba a ciegas: un confirm que nombraba la plantilla pero no
+// mostraba el texto, y salía a toda la columna sin poder sacar a nadie. Cuando el equipo
+// pidió lo mismo para entrevistados aclaró "caso a caso" y "que sepan qué se manda", que
+// es exactamente lo que al otro le faltaba. Un solo camino para los dos.
+function abrirRecontacto(estado, tpl){
   const f=_filtrosPipeline();
   showV('envios');
-  mselSet('env-est',['entrevistado']);
+  mselSet('env-est',[estado]);
   // Los tres filtros que existen en las dos pantallas viajan tal cual, así "los
   // entrevistados de K3" sigue siendo el mismo grupo de un lado y del otro.
   mselSet('env-niv', f.niv||[]);
@@ -3915,26 +3922,14 @@ function recontactoEntrevistados(){
   mselSet('env-curso', f.curso||[]);
   const q=document.getElementById('env-q'); if(q) q.value='';
   const ia=document.getElementById('env-inact'); if(ia) ia.value='';
-  const sel=document.getElementById('env-tpl'); if(sel) sel.value='entrevistado_recontacto';
+  const sel=document.getElementById('env-tpl'); if(sel) sel.value=tpl;
   envioTplCambio();
   // Sección y búsqueda no tienen equivalente en Envíos: callarlo dejaría creer que el
   // grupo es el mismo que se estaba mirando en el embudo.
   if((f.sec&&f.sec.length)||f.q) toast('El recorte por sección o búsqueda no viaja a Envíos: revisá la lista antes de mandar','info');
 }
-
-function recontactoMasivo(){
-  if(!DB.config.appsScriptUrl){ toast('El envío masivo necesita el Apps Script configurado','err'); return; }
-  const f=_filtrosPipeline();
-  const ps=DB.postulantes.filter(p=>p.estado==='contactado'&&filtraPostulante(p,f)&&String(p.email||'').trim());
-  if(!ps.length){ toast('No hay contactados con mail en esta vista','info'); return; }
-  const yaHoy=ps.filter(p=>p.ultRecontacto===today()).length;
-  if(!confirm('Se envía la plantilla "Contactado" a '+ps.length+' familia'+(ps.length>1?'s':'')+'.\n\n'
-    +'Cada mail va personalizado con el nombre del responsable y del alumno.'
-    +(yaHoy?'\n\n⚠ '+yaHoy+' ya recibieron un re-contacto HOY.':'')
-    +'\n\n¿Enviar?')) return;
-  ps.forEach(p=>{ enviarMailAdmin(p,'contactado',(ok)=>{ if(ok) marcarRecontacto(p,'contactado'); }); });
-  toast('↻ Re-contacto enviado a '+ps.length+' familia'+(ps.length>1?'s':''),'ok');
-}
+function recontactoEntrevistados(){ abrirRecontacto('entrevistado','entrevistado_recontacto'); }
+function recontactoContactados(){ abrirRecontacto('contactado','contactado'); }
 
 // ═══════════════════════════
 // NUEVO POSTULANTE MANUAL
@@ -7447,6 +7442,7 @@ function enviarMasivo(){
   }
   const labels={...EL,...TPL_LABELS};
   const rep=ps.filter(p=>p.envios&&p.envios[k]).length;
+  const rec=ps.filter(p=>p.ultRecontacto&&diasDesde(p.ultRecontacto)<=7).length;
   if(!confirm(`Se envía "${labels[k]||k}" a ${ps.length} familia${ps.length!==1?'s':''}.\n\n`
     +`Asunto: ${fillV(tmpl.subj,ps[0],ex)}\n\n`
     +(k.indexOf('encuentro_')===0
@@ -7455,6 +7451,7 @@ function enviarMasivo(){
         : '')
     +`Cada mail sale con el nombre de su propia familia. Nadie cambia de estado.`
     +(rep?`\n\n⚠ ${rep} ya ${rep===1?'había':'habían'} recibido este mismo mail.`:'')
+    +(rec?`\n\n⚠ ${rec} ${rec===1?'recibió':'recibieron'} otro mail manual en los últimos 7 días.`:'')
     +`\n\n¿Enviar?`)) return;
   let n=0, ok=0;
   ps.forEach(p=>{
@@ -7479,6 +7476,10 @@ function registrarEnvio(p,k){
   const prev=p.envios[k];
   p.envios[k]={fecha:today(), n:((prev&&prev.n)||0)+1};
   if(k==='citacion_matriculados'){ p.citacionEnviada=today(); p.citacionEnvios=(p.citacionEnvios||0)+1; }
+  // Un envío desde acá tampoco mueve de estado: es el mismo re-contacto que el de a uno y
+  // tiene que verse igual en la ficha y en la tarjeta del embudo. Sin esto, mudar el botón
+  // de Contactado a esta pantalla habría apagado el "↻ última vez que le escribimos".
+  anotarRecontacto(p,k);
   // A propósito no toca ultAccion: un mail grupal no es seguimiento de ese caso, y si lo
   // moviera, un envío a 40 familias apagaría de golpe los avisos de "sin contacto hace N días".
 }
