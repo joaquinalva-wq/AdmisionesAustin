@@ -71,7 +71,6 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email.lower() in [
              'admisiones@austinebs-ah.edu.ar',
-             'joaquin.alva@activelearning.com.ar',
              'joaquin.alva@austinebs-ah.edu.ar'
            ];
     }
