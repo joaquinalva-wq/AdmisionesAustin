@@ -3,7 +3,6 @@
 # son los permisos de ESTA computadora, no del proyecto.
 .claude/settings.local.json
 
-Manual del Sistema de Admisiones*.html
 tasks/
 *.local.*
 
