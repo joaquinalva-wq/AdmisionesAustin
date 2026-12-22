@@ -7,6 +7,9 @@ Lo usan a diario personas no técnicas (Admisiones, Dirección General, Administ
 Un cambio que rompe el panel deja al equipo sin herramienta de trabajo en plena temporada
 de postulaciones.
 
+> **¿Máquina nueva?** Antes de leer esto, seguí `ARRANQUE.md`: instalación, clone,
+> autenticación en GitHub y cómo restaurar la memoria del proyecto.
+
 ---
 
 ## Principios inamovibles

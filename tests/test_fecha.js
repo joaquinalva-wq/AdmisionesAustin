@@ -1,9 +1,11 @@
 // Prueba de los arreglos de "Guardar fecha" / agendarEntrevista / migFechaSinCitado
 // en Admisiones. Extrae las funciones reales del index.html y las corre con stubs.
-// Vive fuera del repo a propósito: todo lo que está en docs/ se publica en internet.
+// Vive fuera de docs/ a propósito: todo lo que está en docs/ se publica en internet.
 const fs = require('fs');
-const path = 'C:\\Users\\alvaj\\OneDrive\\Documents\\Admisiones AEBS\\docs\\index.html';
-const src = fs.readFileSync(path, 'utf8');
+const path = require('path');
+// Relativo a este archivo, no a la máquina: el repo puede estar clonado en cualquier lado.
+const ruta = path.join(__dirname, '..', 'docs', 'index.html');
+const src = fs.readFileSync(ruta, 'utf8');
 
 let ok = 0, fail = 0;
 function assert(nombre, cond, extra){
