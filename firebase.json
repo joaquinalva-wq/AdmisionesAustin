@@ -6,8 +6,13 @@
     // sirve en internet; todo lo que esta fuera, no.
     //
     // GitHub Pages publica desde esta misma carpeta (Settings > Pages >
-    // Source: main /docs). Por eso `firestore.rules`, `apps-script.gs` y
-    // `admiv1.html` viven en la raiz: ahi nadie los puede bajar.
+    // Source: main /docs). Por eso `firestore.rules` y `apps-script.gs`
+    // viven en la raiz: no se sirven en el dominio.
+    //
+    // ⚠️ La raiz NO es un lugar seguro: este repo es PUBLICO, asi que todo
+    //    lo que este trackeado se lee igual desde GitHub. Sacar un archivo
+    //    de `docs/` lo saca del dominio, no de internet. Un secreto no va
+    //    en ningun archivo del repo.
     //
     // ⚠️ Al editar el sistema hay que tocar `docs/index.html`, no un
     //    index.html en la raiz. En la raiz ya no hay ninguno.
