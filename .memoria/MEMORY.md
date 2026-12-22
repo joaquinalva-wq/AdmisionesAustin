@@ -1,0 +1,18 @@
+- [Datos de produccion en Firestore](datos-produccion-firestore.md) — los postulantes no estan en el repo; desde la CLI da 403, la via es el export CSV
+- [STAFF_EMAILS vive en dos lugares](staff-emails-doble-lugar.md) — habilitar a alguien solo en el HTML lo deja entrar pero sin poder guardar
+- [Limite de tamano en la bandeja](inbox-limite-tamano.md) — cargas masivas hay que partirlas en lotes de ~12 registros o dan 403
+- [Respetar ediciones del staff](respetar-ediciones-staff.md) — antes de tocar algo, mirar y no pisar lo que editaron en vivo (entrevistas, pipeline, plantillas de mail)
+- [La config del panel no llega al formulario publico](config-no-llega-al-publico.md) — syncFromCloud solo corre con login; lo que tiene que ver una familia viaja por el Apps Script
+- [Deploy Apps Script / camino B](apps-script-deploy-caminoB.md) — permisos UrlFetch, propagación de reglas, "versión nueva" al redeploy; index.html va por GitHub Pages
+- [Sync: primeSig en arranque limpio](sync-primesig-arranque-limpio.md) — sin la foto inicial, los defaults del código pisaban tarifas/plantillas de la nube; stampChanges necesita _sig primado
+- [Loop de reenvío mail DG](dg-mail-loop-reenvio.md) — "Procesado — Aprobado" re-matcheaba includes('aprobado') + enviarMailDG sin idempotencia = inundación a las DGs
+- [Alta EOE solo con flujo completo](alta-eoe-flujo-completo.md) — matriculados-pendientes se disparaba con saltos directos a 'nuevo'; ahora exige paso previo por 'matriculado'
+- [Eliminar del padron (error de carga)](eliminar-padron-error-carga.md) — boton que borra de verdad una fila del padron (no baja); lapida en _del, no resucita en el merge
+- [Mail a las areas al dar Nuevo alumno](mail-areas-nuevo-alumno.md) — catering/deportes/secretaria, con ficha de datos que no se edita desde Plantillas
+- [Aviso a Administracion al postular](aviso-administracion-postulado.md) — salia en matriculado, un paso tarde; la clave de la plantilla sigue siendo admin_matriculado
+- [Merge: conservar la identidad del objeto](merge-conserva-identidad.md) — reemplazar el objeto huerfanaba referencias vivas y perdia escrituras tardias
+- [Trayectoria multi-anio en el padron](trayectoria-multianio-padron.md) — una fila por ciclo; el idColegio es lo estable, el id de fila cambia cada ano
+- [Vacantes: proyeccion por ciclo](vacantes-proyeccion-ciclo.md) — el proyectado de una seccion ES el ciclo siguiente de la seccion a la que pasa; matriculado ocupa lugar
+- [Endurecer una regla sin ver el cliente](reglas-endurecer-sin-ver-el-cliente.md) — un exists() dentro de una transaccion deniega siempre: las reglas no ven las escrituras del mismo batch
+- [Verificar donde vive un sitio antes de deployar](verificar-donde-vive-un-sitio.md) — el EOE vive en Netlify, no en eoe-aebs.web.app; firebase.json sin "site" publica en el sitio default
+- [docs/ es la carpeta de lo publico](docs-es-lo-publico.md) — el sistema se edita en docs/index.html; Pages servia todo el repo y privarlo no lo arregla
