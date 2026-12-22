@@ -1,4 +1,8 @@
-.claude/
+# De .claude/ se versiona launch.json: sin el, preview_start no sabe como levantar
+# el sitio en una maquina nueva. settings.local.json queda afuera a proposito --
+# son los permisos de ESTA computadora, no del proyecto.
+.claude/settings.local.json
+
 Manual del Sistema de Admisiones*.html
 tasks/
 *.local.*
