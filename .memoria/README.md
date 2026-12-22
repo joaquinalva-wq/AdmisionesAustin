@@ -51,24 +51,31 @@ se copian los archivos a mano.
 
 ---
 
-## Mantenerlas al día
+## Mantenerlas al día — no hay dos copias
 
-La copia del repo y la copia viva se pueden desincronizar. Dos formas de evitarlo:
+Copiar los archivos a mano deja dos copias que se desincronizan: la lección nueva se escribe
+en la del perfil de usuario, nadie se acuerda de traerla al repo, y la versionada envejece.
 
-**A — Copiar a mano cada tanto.** Al cerrar una sesión en la que se agregó una lección,
-copiarla también acá y commitearla.
+Por eso **esta carpeta ES la memoria viva**. La carpeta de memoria de Claude no es una
+carpeta: es un *junction* de Windows que apunta acá. Cada lección nueva nace adentro del repo
+y se commitea con el resto del trabajo.
 
-**B — Que haya una sola copia** (recomendado). Reemplazar la carpeta de memoria de Claude
-por un *junction* de Windows que apunte acá. No requiere permisos de administrador:
+Para rehacerlo en una máquina nueva, en lugar del `Copy-Item` de arriba (no requiere permisos
+de administrador — un junction de directorio no los pide, un symlink sí):
 
 ```powershell
-$dest = "$env:USERPROFILE\.claude\projects\C--Users-alvaj-OneDrive-Documents-Admisiones-AEBS\memory"
-Move-Item $dest "$dest.bak"
-cmd /c mklink /J "$dest" "C:\Users\alvaj\OneDrive\Documents\Admisiones AEBS\.memoria"
+$slug = (Get-Location).Path -replace '[:\\ ]','-'
+$dest = "$env:USERPROFILE\.claude\projects\$slug\memory"
+if (Test-Path $dest) { Move-Item $dest "$dest.bak" }
+cmd /c mklink /J "$dest" "$((Get-Location).Path)\.memoria"
 ```
 
-Con eso, cada lección nueva que escriba Claude nace adentro del repo y se commitea con el
-resto. Ajustar las dos rutas si la carpeta del proyecto quedó en otro lado.
+Verificar que quedó bien: crear un archivo cualquiera dentro de la carpeta de memoria de
+Claude y comprobar que aparece acá.
+
+Si el junction se rompe (se borra la carpeta, se clona el repo en otro lado), Claude vuelve a
+escribir en una carpeta común y las lecciones nuevas dejan de llegar al repo **sin avisar**.
+Vale la pena mirarlo de vez en cuando: `Get-Item $dest | Select-Object LinkType, Target`.
 
 ---
 
