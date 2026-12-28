@@ -30,3 +30,9 @@ Tropiezos reales de esta sesión (2026-09-07), en orden:
 Deploy de index.html = **GitHub Pages** (hay CNAME=admisionesaustin.com.ar + .nojekyll),
 se publica solo al pushear a main. El /exec del Apps Script está hardcodeado como default en
 index.html. Ids `ZZ-*` en dg-decisiones son de prueba, inofensivos. Ver [[respetar-ediciones-staff]].
+
+**Cuál es el proyecto de Apps Script correcto (2026-12-28):** se llama **"Autom Admisiones"**, en la
+cuenta de Admisiones. Es el que se publicó el 2026-09-07 y ahí mismo el `/exec` del sistema pasó a v5.
+**"Prueba Admisiones"** (cuelga de una planilla "Copia de Formulario…") es una copia: publicar ahí no
+cambia nada en el sistema. Entrar desde script.google.com → Mis proyectos, en ventana InPrivate con
+sólo esa cuenta (con varias cuentas abiertas Google tira "No se puede abrir el archivo").

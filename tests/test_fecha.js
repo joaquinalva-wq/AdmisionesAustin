@@ -28,6 +28,7 @@ function extraer(firma){
 
 const piezas = [
   'const ESTADOS_PRE_ENTREVISTA',
+  'const ESTADOS_CERRADOS',
   'function migFechaSinCitado()',
   'function guardarFechaDesdeDetalle(id)',
   'function agendarEntrevista(p, silencioso)'

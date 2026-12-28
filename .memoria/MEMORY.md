@@ -16,3 +16,4 @@
 - [Endurecer una regla sin ver el cliente](reglas-endurecer-sin-ver-el-cliente.md) — un exists() dentro de una transaccion deniega siempre: las reglas no ven las escrituras del mismo batch
 - [Verificar donde vive un sitio antes de deployar](verificar-donde-vive-un-sitio.md) — el EOE vive en Netlify, no en eoe-aebs.web.app; firebase.json sin "site" publica en el sitio default
 - [docs/ es la carpeta de lo publico](docs-es-lo-publico.md) — el sistema se edita en docs/index.html; Pages servia todo el repo y privarlo no lo arregla
+- [Los bloqueos no llegaban a las familias](bloqueos-no-llegaban-a-las-familias.md) — un POST por dia sin candado se pisaban en la hoja; script v13 primero, push despues

@@ -1006,6 +1006,7 @@ td{padding:10px 14px;font-size:12.5px;color:var(--tx);vertical-align:middle}
           <div style="font-size:12px;color:var(--tx2);margin-top:4px">📍 Planta alta de High School · <span class="js-dur">1 hora</span> de duración</div>
         </div>
         <div id="reag-cal-loading" style="display:none;text-align:center;padding:30px;color:var(--tx3);font-size:13px">⏳ Cargando disponibilidad...</div>
+        <div id="reag-cal-error" style="display:none;background:#FEF2F2;border:1px solid #FECACA;color:#DC2626;border-radius:9px;padding:12px 14px;font-size:12.5px;margin-bottom:14px"></div>
       </div>
 
       <div class="fbtns">
@@ -1590,6 +1591,11 @@ const ESTADOS = ['contactado','hermanos','citado','entrevistado','eoe_ingles','p
 // hora significa que la entrevista pasó a estar agendada, así que el estado acompaña.
 // 'nueva' no se usa más, pero sigue apareciendo en fichas y historiales viejos.
 const ESTADOS_PRE_ENTREVISTA = ['nueva','contactado','hermanos'];
+// Estados que ya pasaron la entrevista: si la familia elige un día desde un link, se le
+// registra la entrevista pero el caso NO vuelve para atrás en el embudo.
+const ESTADOS_POST_ENTREVISTA = ['eoe_ingles','pendiente_dg','postulado','matriculado','nuevo'];
+// Casos cerrados: una entrevista futura de una ficha así no ocupa horario.
+const ESTADOS_CERRADOS = ['desiste','no_queremos','rechazado_eoe'];
 const EL = {nueva:'Nueva consulta',contactado:'Contactado',hermanos:'Hermanos / Personal',citado:'Citado entrevista',entrevistado:'Entrevistado',postulado:'Postulado',eoe_ingles:'EOE / Inglés',pendiente_dg:'Pend. Dir. General',rechazado_eoe:'Rechazado EOE',matriculado:'Matriculado',nuevo:'Nuevo alumno','lista de espera':'Lista de espera',desiste:'Desiste',no_queremos:'No queremos'};
 const ECLS = {nueva:'bg-n',contactado:'bg-co',citado:'bg-ci',entrevistado:'bg-en',postulado:'bg-po',eoe_ingles:'bg-eoe',pendiente_dg:'bg-dg',rechazado_eoe:'bg-reoe',matriculado:'bg-ma',nuevo:'bg-nu','lista de espera':'bg-es',desiste:'bg-de',no_queremos:'bg-de'};
 const EPCLS = {nueva:'ph-n',contactado:'ph-co',citado:'ph-ci',entrevistado:'ph-en',postulado:'ph-po',eoe_ingles:'ph-eoe',pendiente_dg:'ph-dg',rechazado_eoe:'ph-reoe',matriculado:'ph-ma',nuevo:'ph-nu','lista de espera':'ph-es',desiste:'ph-de',no_queremos:'ph-de'};
@@ -1748,6 +1754,8 @@ const FS_DOC = 'v2';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/(default)/documents`;
 let _fsSaveTimer = null;
 let _fsLastSavedTs = 0;
+let _nubeBajada = false;      // ya se combinó con la nube al menos una vez en esta sesión
+let _subidaPendiente = false; // la última subida falló: la reintenta autoRefresh()
 
 function updateSyncStatus(state, msg){
   const pill = document.getElementById('sync-pill');
@@ -1760,18 +1768,21 @@ function updateSyncStatus(state, msg){
   if(state === 'synced') setTimeout(()=>{ if(pill.classList.contains('synced')) pill.style.display='none'; }, 3000);
 }
 
+// Devuelve el documento, null si todavía no existe, o false si NO SE PUDO LEER. La
+// diferencia importa: antes un corte de red también daba null, se interpretaba como "la
+// nube está vacía" y se subía la copia local encima de lo que había cargado el resto.
 async function fsGet(){
   try{
     const tk = await fsToken();
     const headers = tk ? {'Authorization':'Bearer '+tk} : {};
     const res = await fetch(`${FS_BASE}/${FS_COL}/${FS_DOC}`, {headers});
     if(res.status === 404) return null;
-    if(!res.ok) return null;
+    if(!res.ok) return false;
     const doc = await res.json();
     const dataStr = doc.fields?.data?.stringValue;
     if(!dataStr) return null;
     return JSON.parse(dataStr);
-  } catch(e){ return null; }
+  } catch(e){ return false; }
 }
 
 async function fsSave(){
@@ -1786,10 +1797,11 @@ async function fsSave(){
   // otra sesión mientras tanto no se pierde. Esto reemplaza los parches que antes
   // preservaban padrón y re-matrícula a mano: ahora lo cubre el merge para todo.
   stampChanges();
-  try{
-    const remote = await fsGet();
-    if(remote){ mergeRemoto(remote); primeSig(); saveLocalOnly(); }
-  }catch(e){}
+  const remote = await fsGet();
+  // Sin poder leer la nube no se escribe: subir a ciegas borraría lo de los demás.
+  if(remote === false) return false;
+  if(remote){ mergeRemoto(remote); primeSig(); saveLocalOnly(); }
+  _nubeBajada = true;
 
   const payload = JSON.stringify({
     nextId: DB.nextId,
@@ -1885,9 +1897,46 @@ function fichaParaAutoAgenda(p){
 
 // Al entrar el staff, incorpora las postulaciones pendientes al sistema y las borra
 // de la bandeja. Acá sí se asignan los IDs definitivos, con DB.nextId como autoridad.
+// Documentos de la bandeja ya incorporados en esta sesión: si el borrado falla, en la
+// vuelta siguiente sólo se reintenta borrarlos, no se aplican otra vez.
+const _inboxHechos = new Set();
+
+// Registra en una ficha existente el día que la familia eligió por su cuenta. Devuelve
+// false si ya estaba aplicado (la bandeja se puede leer dos veces).
+function registrarAutoAgenda(ficha, p, txt, histNota){
+  const hora = p.entHora||'';
+  const avanzado = ESTADOS_POST_ENTREVISTA.indexOf(ficha.estado) !== -1;
+  const fVieja = ficha.entFecha, hVieja = ficha.entHora||'';
+  const mismoTurno = fVieja===p.entFecha && hVieja===hora;
+  if(mismoTurno && !ficha.entResultado && (avanzado || ficha.estado==='citado')) return false;
+  ficha.entFecha = p.entFecha;
+  ficha.entHora = hora;
+  ficha.entResultado = '';
+  ficha.ultAccion = today();
+  // Un caso que ya pasó la entrevista (EOE, Dirección General, postulado…) conserva su
+  // estado: devolverlo a «Citado» lo sacaba del circuito sin que nadie lo decidiera.
+  if(!avanzado){
+    ficha.estado = 'citado';
+    ficha.hist = ficha.hist||[]; ficha.hist.push({e:'citado',f:today(),nota:histNota});
+  } else txt += ' El caso sigue en «'+(EL[ficha.estado]||ficha.estado)+'»: no se cambió el estado.';
+  const ahora = new Date();
+  ficha.notas = ficha.notas||[];
+  ficha.notas.push({txt,fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
+  // Si eligió otro turno se libera el anterior. Además se da de baja el evento viejo en
+  // Google Calendar: liberar el horario no lo borraba y a Admisiones le quedaban dos
+  // entrevistas para la misma familia.
+  if(fVieja && hVieja && !mismoTurno){
+    liberarTurnoEntrevista(fVieja, hVieja);
+    cancelarEventoEntrevista(fVieja, hVieja, 'reprogramado', ficha.alumno);
+  }
+  return true;
+}
+
 async function procesarInbox(){
   const tk = await fsToken();
-  if(!tk || !_authUser) return 0;
+  // Sin la nube combinada no se sabe qué fichas existen ni cuál es el próximo número:
+  // se crearían duplicados con números que ya son de otro.
+  if(!tk || !_authUser || !_nubeBajada) return 0;
   let docs=[];
   try{
     const res = await fetch(`${FS_BASE}/${FS_INBOX}?pageSize=300`, {headers:{'Authorization':'Bearer '+tk}});
@@ -1901,6 +1950,7 @@ async function procesarInbox(){
   let noAplicados=0;     // registros que quedaron sin procesar, para avisarle al staff
   const incorporados=[];
   docs.forEach(d=>{
+    if(_inboxHechos.has(d.name)){ incorporados.push(d.name); return; }
     let body;
     try{ body = JSON.parse(d.fields?.data?.stringValue || '{}'); }catch(e){ return; }
     let sinAplicar=0;
@@ -1919,23 +1969,8 @@ async function procesarInbox(){
         let porEmail = false;
         if(!ficha){ ficha = fichaParaAutoAgenda(p); porEmail = !!ficha; }
         if(ficha){
-          const fVieja=ficha.entFecha, hVieja=ficha.entHora;
-          ficha.entFecha = p.entFecha;
-          ficha.entHora = p.entHora||'';
-          // Liberar el turno anterior si la familia eligió uno distinto. Además se da de
-          // baja el evento viejo en Google Calendar: liberar el horario no lo borraba y
-          // a Admisiones le quedaban dos entrevistas para la misma familia.
-          if(fVieja && hVieja && (fVieja!==ficha.entFecha || hVieja!==ficha.entHora)){
-            liberarTurnoEntrevista(fVieja, hVieja);
-            cancelarEventoEntrevista(fVieja, hVieja, 'reprogramado', ficha.alumno);
-          }
-          ficha.estado = 'citado';
-          ficha.entResultado = '';
-          ficha.ultAccion = today();
+          if(!registrarAutoAgenda(ficha, p, 'La familia reprogramó su entrevista para el '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+' desde el link de auto-reserva.', 'reagenda familia')) return;
           const ahora=new Date();
-          ficha.notas = ficha.notas||[];
-          ficha.notas.push({txt:'La familia reprogramó su entrevista para el '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+' desde el link de auto-reserva.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
-          ficha.hist = ficha.hist||[]; ficha.hist.push({e:'citado',f:today(),nota:'reagenda familia'});
           if(porEmail){
             ficha.notas.push({txt:'El link que usó la familia apuntaba a una ficha que ya no existe (id '+p.id+'). Se reconoció a la familia por el mail '+(p.email||'')+'.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
           }
@@ -1978,22 +2013,13 @@ async function procesarInbox(){
         const nota = {txt:'La familia agendó su entrevista para el '+formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'')+' desde el link de auto-agenda.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})};
         let ficha = fichaParaAutoAgenda(p);
         if(ficha){
-          const estadoPrevio=ficha.estado;
-          const fVieja=ficha.entFecha, hVieja=ficha.entHora;
-          ficha.entFecha = p.entFecha; ficha.entHora = p.entHora||'';
-          if(fVieja && hVieja && (fVieja!==ficha.entFecha || hVieja!==ficha.entHora)){
-            liberarTurnoEntrevista(fVieja, hVieja);
-            cancelarEventoEntrevista(fVieja, hVieja, 'reprogramado', ficha.alumno);
-          }
-          ficha.estado='citado'; ficha.entResultado=''; ficha.ultAccion=today();
-          ficha.notas=ficha.notas||[]; ficha.notas.push(nota);
+          if(!registrarAutoAgenda(ficha, p, nota.txt, 'auto-agenda familia (venía de '+(EL[ficha.estado]||ficha.estado)+')')) return;
           // Si en el mini-formulario escribió el nombre distinto, queda anotado: la ficha
           // conserva el nombre con el que la cargó Admisiones, pero el staff ve por qué
           // el mail de confirmación pudo salir con otro.
           if(String(ficha.alumno||'').trim() !== String(p.alumno||'').trim() && p.alumno){
             ficha.notas.push({txt:'En el link de auto-agenda escribió el nombre como "'+p.alumno+'". Se mantuvo el de la ficha.',fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})});
           }
-          ficha.hist=ficha.hist||[]; ficha.hist.push({e:'citado',f:today(),nota:'auto-agenda familia (venía de '+(EL[estadoPrevio]||estadoPrevio)+')'});
         } else {
           ficha = {
             id:DB.nextId++, alumno:p.alumno||'', padre:p.padre||'', email:p.email||'', tel:'',
@@ -2018,10 +2044,20 @@ async function procesarInbox(){
       const k = s => String(s||'').trim().toLowerCase();
       const yaEsta = DB.postulantes.find(x=>k(x.email)===k(p.email) && k(x.alumno)===k(p.alumno) && x.estado!=='desiste');
       if(yaEsta){
+        const elegido = p.entFecha ? formatFechaLinda(p.entFecha)+(p.entHora?' a las '+p.entHora:'') : '';
+        // Si en el reenvío eligió día de entrevista, vale: la familia ya recibió esa
+        // confirmación. Antes el turno quedaba ocupado y la ficha seguía con el anterior.
+        if(elegido && ESTADOS_CERRADOS.indexOf(yaEsta.estado)===-1){
+          if(registrarAutoAgenda(yaEsta, p, 'La familia volvió a enviar el formulario de postulación y eligió entrevista para el '+elegido+'. No se creó un registro duplicado.', 'reenvío del formulario')){
+            agendarEntrevista(yaEsta, true);
+            nuevos++;
+          }
+          return;
+        }
         const ahora=new Date();
         yaEsta.notas=yaEsta.notas||[];
         yaEsta.notas.push({
-          txt:'La familia volvió a enviar el formulario de postulación. No se creó un registro duplicado.',
+          txt:'La familia volvió a enviar el formulario de postulación. No se creó un registro duplicado.'+(elegido?' ⚠ Eligió entrevista para el '+elegido+' y recibió la confirmación, pero este caso está cerrado: hay que escribirle.':''),
           fecha:ahora.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}),
           hora:ahora.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})
         });
@@ -2047,6 +2083,7 @@ async function procesarInbox(){
 
   if(nuevos||cambios) saveDB();
   for(const name of incorporados){
+    _inboxHechos.add(name);
     try{ await fetch('https://firestore.googleapis.com/v1/'+name, {method:'DELETE', headers:{'Authorization':'Bearer '+tk}}); }catch(e){}
   }
   if(noAplicados){
@@ -2058,6 +2095,7 @@ async function procesarInbox(){
 async function triggerCloudSave(){
   updateSyncStatus('saving');
   const ok = await fsSave();
+  _subidaPendiente = !ok;
   updateSyncStatus(ok ? 'synced' : 'error');
 }
 
@@ -2078,9 +2116,16 @@ window.addEventListener('pagehide', flushCloudSave);
 async function syncFromCloud(){
   updateSyncStatus('loading');
   const remote = await fsGet();
+  if(remote === false){
+    // No se pudo leer: no se toca nada. autoRefresh() vuelve a intentar cada minuto.
+    updateSyncStatus('error');
+    toast('⚠ No se pudieron traer los datos de la nube. Se reintenta solo en un minuto.','err');
+    return;
+  }
   if(!remote){
     // Firestore empty → upload current local data
     const ok = await fsSave();
+    _subidaPendiente = !ok;
     updateSyncStatus(ok ? 'synced' : 'error', ok ? '☁ Datos subidos a la nube' : '⚠ Sin conexión');
     if(ok) toast('☁ Datos del sistema subidos a la nube por primera vez','ok');
     return;
@@ -2091,8 +2136,10 @@ async function syncFromCloud(){
   mergeRemoto(remote);
   primeSig();
   saveLocalOnly();
+  _nubeBajada = true;
   renderPanel();
   const ok = await fsSave();
+  _subidaPendiente = !ok;
   updateSyncStatus(ok ? 'synced' : 'error');
   if(ok) toast('☁ Datos sincronizados con la nube','ok');
   // Las plantillas que ya estaban editadas en la nube antes de que existiera la hoja
@@ -2106,6 +2153,8 @@ async function syncFromCloud(){
       toast(`✉ ${n} postulación${n!==1?'es':''} nueva${n!==1?'s':''} incorporada${n!==1?'s':''}`,'ok');
     }
   }catch(e){}
+  // Con la bandeja ya incorporada, se deja la agenda de las familias igual a la del panel.
+  ponerAlDiaBloqueos();
 }
 
 // ═══════════════════════════
@@ -2301,31 +2350,44 @@ let _autoRefreshInterval = null;
 async function autoRefresh(silencioso){
   if(!_authUser) return;
   if(!silencioso) updateSyncStatus('loading');
-  let refrescado = false;
+  const foto = ()=>JSON.stringify([DB.postulantes,DB.padron,DB.bajasEscolares,DB.bloqueos,DB.recordatorios]);
+  const bloqAntes = JSON.stringify(DB.bloqueos);
+  let refrescado = false, leida = false;
   try{
     const remote = await fsGet();
+    leida = remote !== false;
     if(remote){
       // Combinar en vez de pisar: si estabas editando algo que todavía no subió,
       // el refresco automático no te lo borra.
-      const antes = JSON.stringify(DB.postulantes)+JSON.stringify(DB.padron)+JSON.stringify(DB.bajasEscolares);
+      const antes = foto();
       stampChanges();
       mergeRemoto(remote);
       primeSig();
       saveLocalOnly();
-      refrescado = (JSON.stringify(DB.postulantes)+JSON.stringify(DB.padron)+JSON.stringify(DB.bajasEscolares)) !== antes;
+      refrescado = foto() !== antes;
+      if(!_nubeBajada){ _nubeBajada = true; refrescado = true; publicarPlantillas(); }
     }
-  }catch(e){}
+  }catch(e){ leida = false; }
+  // Un guardado que falló no se vuelve a intentar solo: si no, el cambio queda en esta
+  // computadora hasta que alguien toque otra cosa.
+  if(leida && _subidaPendiente) await triggerCloudSave();
 
   let nuevos = 0;
   try{ nuevos = await procesarInbox(); }catch(e){}
+
+  if(alinearBloqueos()) saveDB();
+  if(_pubBloqPend || JSON.stringify(DB.bloqueos) !== bloqAntes) publicarBloqueos();
 
   if(refrescado || nuevos>0){
     renderPanel();
     refrescarVistasPostulantes();
   }
   if(nuevos>0) toast(`✉ ${nuevos} postulación${nuevos!==1?'es':''} nueva${nuevos!==1?'s':''} incorporada${nuevos!==1?'s':''}`,'ok');
-  else if(!silencioso) toast(refrescado?'☁ Datos actualizados desde la nube':'☁ Ya estabas al día','ok');
-  if(!silencioso) updateSyncStatus('synced');
+  else if(!silencioso && leida) toast(refrescado?'☁ Datos actualizados desde la nube':'☁ Ya estabas al día','ok');
+  if(!silencioso){
+    if(!leida) toast('⚠ No se pudo leer la nube. Revisá la conexión: lo que ves puede estar desactualizado.','err');
+    updateSyncStatus(leida && !_subidaPendiente ? 'synced' : 'error');
+  }
 }
 
 function startAutoRefresh(){
@@ -2424,7 +2486,6 @@ function resetDB(){
   if(!confirm('¿Borrar TODOS los postulantes y datos de la nube? Esta acción no se puede deshacer.')) return;
   localStorage.removeItem('austin_ebs_v2');
   localStorage.removeItem('austin_ebs_ts');
-  localStorage.removeItem('austin_turnos');
   DB.postulantes=[]; DB.nextId=1328; DB.pendingNotif=[];
   fetch(`${FS_BASE}/${FS_COL}/${FS_DOC}`,{method:'DELETE'}).catch(()=>{});
   renderDashboard(); toast('Datos eliminados de local y nube','info');
@@ -2445,6 +2506,7 @@ function refrescarVistasPostulantes(){
   const sv=document.getElementById('view-stats');       if(sv&&sv.classList.contains('on')) renderStats();
   const ev=document.getElementById('view-envios');      if(ev&&ev.classList.contains('on')) renderEnviosLista();
   const mv=document.getElementById('view-matriculados');if(mv&&mv.classList.contains('on')) renderMatriculados();
+  const nv=document.getElementById('view-entrevistas'); if(nv&&nv.classList.contains('on')) renderAdminCal();
   renderOcupacionCards();
 }
 
@@ -2454,6 +2516,7 @@ function eliminarPostulante(id){
   DB.postulantes=DB.postulantes.filter(x=>x.id!==id);
   DB.pendingNotif=DB.pendingNotif.filter(x=>x!==id);
   saveDB(); closeM();
+  soltarEntrevistaFutura(p);
   refrescarVistasPostulantes();
   toast(p.alumno+' eliminado','ok');
 }
@@ -2662,36 +2725,6 @@ function migDGSegundoMail(){
   saveDB();
 }
 
-// Limpieza única: los bloqueos automáticos de entrevistas reprogramadas o canceladas
-// antes de que el sistema aprendiera a liberarlos quedaron como turnos muertos
-// (invisibles) en el formulario público. Se borran los bloqueos "Entrevista:" que no
-// correspondan a una entrevista pendiente (postulante que todavía apunta a ese turno y
-// sin resultado cargado). No se libera nunca un turno con entrevista viva.
-function migLimpiarBloqueosHuerfanos(){
-  if(DB.config.mig_bloq_huerfanos_v1) return;
-  // Espera a que la nube haya bajado, igual que migDGNoReenviarBacklog: renderPanel() corre
-  // ANTES del sync, así que con el DB vacío del arranque no habría ninguna entrevista viva
-  // contra la que comparar — quemaría la bandera sin limpiar nada, y en el peor caso
-  // liberaría turnos que sí están tomados.
-  if(!DB.postulantes || !DB.postulantes.length) return;
-  const activos = new Set(
-    DB.postulantes
-      .filter(p=>p.entFecha && p.entHora && !p.entResultado && p.estado!=='desiste' && p.estado!=='baja')
-      .map(p=>p.entFecha+'|'+p.entHora)
-  );
-  const huerfanos = (DB.bloqueos||[]).filter(b=>esBloqueoEntrevista(b) && !activos.has(slotFecha(b)+'|'+(slotHora(b)||'')));
-  if(huerfanos.length){
-    DB.bloqueos = DB.bloqueos.filter(b=>!huerfanos.includes(b));
-    calBloqueos = DB.bloqueos;
-    if(DB.config.appsScriptUrl){
-      huerfanos.forEach(b=>apiCall('setBloqueo',{fecha:slotFecha(b), hora:slotHora(b)||'', eliminar:true}));
-    }
-    toast(`✓ ${huerfanos.length} turno(s) liberados de entrevistas viejas`,'ok');
-  }
-  DB.config.mig_bloq_huerfanos_v1 = true;
-  saveDB();
-}
-
 // Corte "de ahora en adelante": los casos que YA estaban en pendiente_dg no deben
 // volver a notificar a DG (venían del backlog viejo que se reenviaba en loop). Se marcan
 // como ya notificados; los casos nuevos, que entran con dgMailEnviado sin setear, sí avisan.
@@ -2768,7 +2801,6 @@ function runMigrations(){
   migDuracionVariable();
   migAdminPostulado();
   migDGSegundoMail();
-  migLimpiarBloqueosHuerfanos();
   migNormalizarCursos();
   migFechaSinCitado();
   // Acá vivía `mig_contactado_v1`: una migración puntual de julio-2026 que pasaba TODOS
@@ -3824,6 +3856,10 @@ function changeE(id){
 
   saveDB();
 
+  // El horario acompaña al caso: si se cierra, vuelve a ofrecerse; si se reabre, se retoma.
+  if(ESTADOS_CERRADOS.indexOf(newEst)!==-1) soltarEntrevistaFutura(p);
+  else if(ESTADOS_CERRADOS.indexOf(prevEst)!==-1 && entrevistaViva(p) && p.entFecha>=today()) agendarEntrevista(p);
+
   // Acciones especiales por estado
   if(newEst==='postulado'){
     avisarAdministracionPostulado(p);
@@ -4072,9 +4108,9 @@ function saveNuevo(){
   DB.pendingNotif.push(p.id);
 
   // Con fecha, el turno se bloquea para que ninguna familia lo tome desde el
-  // formulario. Se usa setBloqueo y no reservarTurno porque reservarTurno dispara
-  // su propio mail desde el Apps Script, y acá el mail lo decide quien carga.
-  if(entF) agendarEntrevista(p);
+  // formulario. No se usa reservarTurno porque dispara su propio mail desde el Apps
+  // Script, y acá el mail lo decide quien carga.
+  if(entF && entrevistaViva(p)) agendarEntrevista(p);
 
   saveDB();
   closeM();
@@ -4845,6 +4881,9 @@ function fNext(from){
       if(!String(el.value||'').trim()){ el.classList.add('err'); ok=false; } else el.classList.remove('err');
     });
     if(!ok){ toast('Completá los campos obligatorios','err'); return; }
+    // Con el mail mal escrito la confirmación no llega nunca y nadie se entera.
+    const em=document.getElementById('pf-email');
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em.value.trim())){ em.classList.add('err'); toast('Revisá el email','err'); return; }
 
     // Sin calendario para familias Austin: si reservaran un turno, el Apps Script
     // les mandaria ademas el mail de "entrevista confirmada", que no corresponde.
@@ -4874,16 +4913,10 @@ function fBack(from){
     return;
   }
   if(from===3){
+    if(document.getElementById('btn-submit-final').disabled) return;  // se está enviando
+    const errBox=document.getElementById('fst3-error'); if(errBox) errBox.style.display='none';
     // Estas familias no pasaron por el calendario: se vuelve a los datos de contacto
     if(esFamiliaAustinForm()){ showFStep(1); return; }
-    // Reset "aún no sé" state when going back to calendar
-    sinEntrevista=false;
-    const entBox=document.getElementById('fst3-ent-box');
-    const noentBox=document.getElementById('fst3-noent-box');
-    if(entBox) entBox.style.display='block';
-    if(noentBox) noentBox.style.display='none';
-    const sub=document.getElementById('fst3-sub');
-    if(sub) sub.textContent='Revisá tus datos y la entrevista agendada antes de enviar.';
   }
   showFStep(from-1);
 }
@@ -4910,13 +4943,31 @@ function buildResumen(){
   rows+=`<div><span style="color:var(--tx3);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em">Email</span><br>${document.getElementById('pf-email').value}</div>`;
   rows+=`<div><span style="color:var(--tx3);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em">Teléfono</span><br>${document.getElementById('pf-tel').value}</div>`;
   document.getElementById('pf-resumen').innerHTML=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px 18px">${rows}</div>`;
+  // Qué se dice de la entrevista sale siempre de lo que eligió. A las familias que ya son
+  // de Austin no se les muestra ninguno de los dos carteles: no pasan por el calendario, y
+  // antes les aparecía "Entrevista agendada" con la fecha en blanco.
+  const conFecha=!sinEntrevista && !!calSlotSeleccionado;
+  document.getElementById('fst3-ent-box').style.display=conFecha?'block':'none';
+  document.getElementById('fst3-noent-box').style.display=(!conFecha && !esFamiliaAustinForm())?'block':'none';
+  document.getElementById('fst3-sub').textContent=conFecha?'Revisá tus datos y la entrevista agendada antes de enviar.':'Revisá tus datos antes de enviar.';
 }
 async function submitPost(){
   // Prevent double-submit
   const btn=document.getElementById('btn-submit-final');
   const errBox=document.getElementById('fst3-error');
+  const restaurarBoton=()=>{ if(btn){ btn.disabled=false; btn.textContent='Enviar postulación ✓'; } };
+  const mostrarError=html=>{
+    restaurarBoton();
+    if(!errBox) return;
+    errBox.innerHTML=html;
+    errBox.style.display='block';
+    errBox.scrollIntoView({behavior:'smooth',block:'center'});
+  };
   if(errBox) errBox.style.display='none';
   if(btn){ btn.disabled=true; btn.textContent='Enviando...'; }
+  // Se piden ya, en paralelo con el envío. Las familias de Austin no pasan por el
+  // calendario, que era el único lugar donde se leían: recibían el texto del código.
+  const plantillas=pedirPlantillas();
 
   const padre=`${document.getElementById('pf-pn').value} ${document.getElementById('pf-pap').value}`.trim();
   const email=document.getElementById('pf-email').value.trim();
@@ -4974,46 +5025,47 @@ async function submitPost(){
       hist:[{e:'nueva',f:today()},{e:estadoInicial,f:today(),mailOk:false}]
     });
   });
+  const p0=nuevosPostulantes[0];
+  const slot=sinEntrevista ? null : calSlotSeleccionado;
+  // Primero se toma el horario y recién después se manda la postulación. El calendario que
+  // la familia tiene en pantalla puede ser de hace un rato: mientras completaba el
+  // formulario ese horario lo pudo tomar otra, o Admisiones pudo bloquear el día. La
+  // última palabra la tiene la hoja, en el momento de confirmar.
+  // No se usa reservarTurno porque manda su propio mail y crea el evento desde el
+  // navegador de la familia; el evento se crea al incorporar (agendarEntrevista).
+  if(slot){
+    const turno=await tomarTurnoPublico(slot, p0.alumno);
+    if(turno==='ocupado'){
+      restaurarBoton();
+      calAviso='Ese horario se acaba de ocupar. Elegí otro, por favor: el resto de tus datos sigue cargado.';
+      showFStep(2);
+      window.scrollTo(0,0);
+      return;
+    }
+    if(turno==='falla'){
+      mostrarError('<strong>No pudimos confirmar tu horario.</strong><br>'
+        +'Tocá <strong>Enviar postulación</strong> de nuevo en unos segundos. Tus datos siguen cargados acá, no se perdió nada.<br>'
+        +'Si vuelve a fallar, tocá <strong>Volver</strong> y elegí <strong>Aún no sé — agendar más adelante</strong>: la postulación nos llega igual y coordinamos la entrevista después.');
+      return;
+    }
+  }
   // Se deja en la bandeja de sólo-alta. El documento principal no se toca desde acá.
   // Se espera la confirmación: antes esto era "fire and forget" y la pantalla de éxito
   // salía igual aunque el guardado fallara, así que la postulación se perdía en silencio
   // y ni la familia ni el colegio se enteraban.
   const guardada = await enviarAInbox(nuevosPostulantes, familyNote);
   if(!guardada){
-    if(btn){ btn.disabled=false; btn.textContent='Enviar postulación ✓'; }
-    const errBox=document.getElementById('fst3-error');
-    if(errBox){
-      errBox.innerHTML='<strong>No pudimos registrar tu postulación.</strong><br>'
-        +'Revisá tu conexión a internet y tocá <strong>Enviar postulación</strong> de nuevo. '
-        +'Tus datos siguen cargados acá, no se perdió nada.<br>'
-        +'Si vuelve a fallar, escribinos a <a href="mailto:admisiones@austinebs-ah.edu.ar" style="color:#991B1B;font-weight:600">admisiones@austinebs-ah.edu.ar</a> y lo resolvemos.';
-      errBox.style.display='block';
-      errBox.scrollIntoView({behavior:'smooth',block:'center'});
-    }
+    // Sin postulación no hay entrevista: el horario se devuelve antes de dejar reintentar.
+    if(slot) await soltarTurnoPublico(slot, p0.alumno);
+    mostrarError('<strong>No pudimos registrar tu postulación.</strong><br>'
+      +'Revisá tu conexión a internet y tocá <strong>Enviar postulación</strong> de nuevo. '
+      +'Tus datos siguen cargados acá, no se perdió nada.<br>'
+      +'Si vuelve a fallar, escribinos a <a href="mailto:admisiones@austinebs-ah.edu.ar" style="color:#991B1B;font-weight:600">admisiones@austinebs-ah.edu.ar</a> y lo resolvemos.');
     toast('No se pudo enviar la postulación. Intentá de nuevo.','err');
     return;
   }
+  await plantillas;
 
-  // Block slot in localStorage immediately
-  if(calSlotSeleccionado){
-    calTurnosReservados.push({Fecha:calSlotSeleccionado.fecha, Hora:calSlotSeleccionado.hora, Estado:'reservado'});
-    try{ localStorage.setItem('austin_turnos', JSON.stringify(calTurnosReservados)); } catch(e){}
-  }
-
-  // Use first postulante for the confirmation mail/slot API call
-  const p0=nuevosPostulantes[0];
-  // Reservar el turno server-side apenas se envía, para que otra familia no pueda tomar el
-  // mismo horario en el rato que va hasta que Admisiones incorpore la postulación. Se usa
-  // setBloqueo (deduplica solo) y NO reservarTurno, porque reservarTurno manda su propio mail
-  // y crea el evento desde el navegador de la familia. El evento en el calendar de Admisiones
-  // se crea después, al incorporar, desde el panel autenticado (agendarEntrevista).
-  if(!sinEntrevista && p0 && calSlotSeleccionado && DB.config.appsScriptUrl){
-    apiCall('setBloqueo',{
-      fecha:calSlotSeleccionado.fecha,
-      hora:calSlotSeleccionado.hora,
-      motivo:'Entrevista: '+p0.alumno
-    }).catch(()=>{});
-  }
   // Único mail de confirmación a la familia.
   if(p0){
     const esFam = nuevosPostulantes.some(x=>x.hermano==='si'||x.personal==='si');
@@ -5043,7 +5095,9 @@ async function submitPost(){
     if(entTxt&&calSlotSeleccionado) entTxt.textContent=formatFechaLinda(calSlotSeleccionado.fecha)+' a las '+calSlotSeleccionado.hora;
   }
   // Reset multi-student state
-  numStudents=1; estudianteIdx=0; estudiantesData=[]; sinEntrevista=false;
+  numStudents=1; estudianteIdx=0; estudiantesData=[]; sinEntrevista=false; calSlotSeleccionado=null;
+  // Sin esto, la segunda postulación desde la misma pestaña encontraba el botón trabado.
+  restaurarBoton();
 }
 
 // ═══════════════════════════
@@ -5128,8 +5182,8 @@ function slotHora(x){
 // está logueado, así que nunca corre syncFromCloud() y no ve la config de la nube.
 let calDispRemota = null;   // {disponibilidad, dispExtra} o null si no llegó
 
-// Se cachea igual que turnos y bloqueos: el calendario se dibuja al instante con lo
-// último conocido en vez de esperar los segundos que tarda el Apps Script.
+// Se cachea para que los textos (duración de la entrevista) salgan bien desde el primer
+// momento. Los horarios libres NO se cachean: ver cargarAgenda().
 function dispRemotaDesdeCache(){
   try{
     const dc = JSON.parse(localStorage.getItem('austin_disp')||'null');
@@ -5174,7 +5228,7 @@ function aplicarPlantillasPub(pub){
   }
   return true;
 }
-// Se cachea igual que turnos, bloqueos y disponibilidad: si el Apps Script tarda o falla,
+// Se cachea igual que la disponibilidad: si el Apps Script tarda o falla,
 // la familia recibe la última plantilla conocida en vez del default del código.
 function plantillasPubDesdeCache(){
   let c;
@@ -5187,6 +5241,16 @@ function aplicarPlantillasRemotas(rp){
   if(!aplicarPlantillasPub(pub)) return false;
   try{ localStorage.setItem('austin_plantillas', JSON.stringify(pub)); }catch(e){}
   return true;
+}
+
+// Se pide una sola vez por visita; si falla, el próximo que la necesite vuelve a probar.
+let _plantillasPedido = null;
+function pedirPlantillas(){
+  if(!_plantillasPedido) _plantillasPedido = conTimeout(apiCall('getPlantillas',{}), 10000).catch(()=>null).then(function(rp){
+    aplicarPlantillasRemotas(rp);
+    if(!(rp && rp.ok)) _plantillasPedido = null;
+  });
+  return _plantillasPedido;
 }
 
 // ── Publicación (lado panel) ──
@@ -5302,71 +5366,78 @@ function slotsDeFecha(fechaStr, dow){
 function initCalFormulario(){
   calSemanaOffset = 0;
   calSlotSeleccionado = null;
+  sinEntrevista = false;
   const btnConf = document.getElementById('btn-confirmar-ent');
   if(btnConf){ btnConf.disabled=true; btnConf.style.opacity='.5'; btnConf.style.cursor='not-allowed'; }
   document.getElementById('cal-seleccionado').style.display='none';
   cargarTurnosYRenderizar();
 }
 
-async function cargarTurnosYRenderizar(){
-  const loading = document.getElementById('cal-loading');
+// ── Agenda de las familias ──
+// Un horario sólo se ofrece si se pudo confirmar AHORA que está libre. Antes el calendario
+// se dibujaba con lo último que tuviera guardado el navegador, y si el Apps Script tardaba
+// quedaba así: la familia podía elegir un día que Admisiones ya había bloqueado.
+let agendaLista = false;  // ¿llegaron turnos, bloqueos y disponibilidad de verdad?
+let _agendaPedido = 0;
+let calAviso = '';        // lo que hay que decirle al volver a mostrarle el calendario
 
-  // Se dibuja de entrada con lo que haya en cache: la familia ve el calendario al
-  // instante en vez de esperar al Apps Script, que tarda unos segundos.
-  try{
-    calTurnosReservados = JSON.parse(localStorage.getItem('austin_turnos')||'[]');
-  } catch(e){ calTurnosReservados = []; }
-  try{
-    calBloqueos = JSON.parse(localStorage.getItem('austin_bloqueos')||'[]');
-  } catch(e){ calBloqueos = calBloqueos||[]; }
+function conTimeout(pr, ms){
+  return Promise.race([pr, new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')), ms))]);
+}
+
+// `pre` distingue las dos pantallas que comparten esto: '' formulario, 'reag-' link de agenda.
+async function cargarAgenda(pre, dibujar){
+  const pedido = ++_agendaPedido;
+  const loading = document.getElementById(pre+'cal-loading');
+  const error = document.getElementById(pre+'cal-error');
+  agendaLista = false;
   dispRemotaDesdeCache();
+  dibujar();
+  if(error) error.style.display='none';
+  if(loading) loading.style.display='block';
+  pedirPlantillas();
 
-  const hayCache = calTurnosReservados.length > 0;
-  if(hayCache){
-    if(loading) loading.style.display='none';
-    renderCalFormulario();
-  } else {
-    if(loading) loading.style.display='block';
+  let rt=null, rb=null, rd=null;
+  const pedir = accion=>conTimeout(apiCall(accion,{}), 15000).then(r=>r&&r.ok?r:null).catch(()=>null);
+  for(let intento=0; intento<2 && !(rt&&rb&&rd); intento++){
+    [rt,rb,rd] = await Promise.all([rt||pedir('getTurnos'), rb||pedir('getBloqueos'), rd||pedir('getDisponibilidad')]);
+    if(pedido!==_agendaPedido) return;   // ya hay un pedido más nuevo en curso
   }
+  if(loading) loading.style.display='none';
 
-  if(!DB.config.appsScriptUrl){
-    if(loading) loading.style.display='none';
-    if(!hayCache) renderCalFormulario();
+  const aviso = calAviso; calAviso='';
+  if(!(rt&&rb&&rd)){
+    if(error){
+      error.innerHTML='No pudimos cargar los horarios disponibles. Revisá tu conexión e intentá de nuevo. Si sigue igual, escribinos a '
+        +'<a href="mailto:admisiones@austinebs-ah.edu.ar" style="color:#991B1B;font-weight:600">admisiones@austinebs-ah.edu.ar</a>.'
+        +'<div style="margin-top:10px"><button class="sbtn sbtn-b" onclick="'+(pre?'cargarTurnosReag()':'cargarTurnosYRenderizar()')+'" style="padding:7px 14px;font-size:13px">Reintentar</button></div>';
+      error.style.display='block';
+    }
     return;
   }
-
-  // Los dos pedidos van en paralelo: antes eran secuenciales y se sumaban las esperas.
-  const conTimeout = (pr, ms) => Promise.race([
-    pr, new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')), ms))
-  ]);
-  const [rt, rb, rd, rp] = await Promise.all([
-    conTimeout(apiCall('getTurnos',{}), 8000).catch(()=>null),
-    conTimeout(apiCall('getBloqueos',{}), 8000).catch(()=>null),
-    conTimeout(apiCall('getDisponibilidad',{}), 8000).catch(()=>null),
-    conTimeout(apiCall('getPlantillas',{}), 8000).catch(()=>null)
-  ]);
-
-  // Las plantillas se piden acá y no al enviar: cuando la familia aprieta Confirmar el
-  // mail tiene que salir ya, sin esperar una llamada más al Apps Script.
-  aplicarPlantillasRemotas(rp);
-  let cambio = aplicarDispRemota(rd);
-  if(rt && rt.ok && rt.turnos){
-    calTurnosReservados = rt.turnos.filter(function(t){
-      return t.Estado==='reservado'||t.Estado==='recordatorio_enviado';
-    });
-    try{ localStorage.setItem('austin_turnos', JSON.stringify(calTurnosReservados)); }catch(e){}
-    cambio = true;
-  }
-  if(rb && rb.ok){
-    calBloqueos = rb.bloqueos||[];
-    try{ localStorage.setItem('austin_bloqueos', JSON.stringify(calBloqueos)); }catch(e){}
-    cambio = true;
-  }
-
-  if(loading) loading.style.display='none';
-  // Se vuelve a dibujar sólo si llegaron datos frescos
-  if(cambio || !hayCache) renderCalFormulario();
+  aplicarDispRemota(rd);
+  calTurnosReservados = (rt.turnos||[]).filter(t=>t.Estado==='reservado'||t.Estado==='recordatorio_enviado');
+  calBloqueos = rb.bloqueos||[];
+  agendaLista = true;
+  if(aviso && error){ error.textContent=aviso; error.style.display='block'; }
+  dibujar();
 }
+
+// Toma el horario en el momento de confirmar: 'ok', 'ocupado' o 'falla'. Repetirlo para el
+// mismo alumno no molesta, así que se puede reintentar.
+async function tomarTurnoPublico(slot, alumno){
+  for(let intento=0; intento<2; intento++){
+    const r = await conTimeout(apiCall('tomarTurno',{fecha:slot.fecha, hora:slot.hora, alumno:alumno||''}), 25000).catch(()=>null);
+    if(r && r.ok) return 'ok';
+    if(r && r.ocupado) return 'ocupado';
+  }
+  return 'falla';
+}
+function soltarTurnoPublico(slot, alumno){
+  return conTimeout(apiCall('setBloqueo',{fecha:slot.fecha, hora:slot.hora, motivo:'Entrevista: '+(alumno||''), eliminar:true}), 15000).catch(()=>null);
+}
+
+function cargarTurnosYRenderizar(){ return cargarAgenda('', renderCalFormulario); }
 
 function renderCalFormulario(){
   const dias = document.getElementById('cal-dias'); if(!dias) return;
@@ -5386,6 +5457,7 @@ function renderCalFormulario(){
   if(prevBtn) prevBtn.style.display = calSemanaOffset<=0?'none':'';
   const nextBtn = document.getElementById('cal-next');
   if(nextBtn) nextBtn.style.display = calSemanaOffset>=semanasVisibles()-1?'none':'';
+  if(!agendaLista){ dias.innerHTML=''; return; }
   // Solo los días que tienen horarios: los de la grilla semanal, más los que tengan
   // un turno puntual abierto para esa fecha concreta.
   const diasConSlots = [];
@@ -5427,6 +5499,7 @@ function renderCalFormulario(){
 
 function selSlot(fecha, hora, textoFecha, dow){
   calSlotSeleccionado = {fecha, hora};
+  document.getElementById('cal-error').style.display='none';
   const txt = document.getElementById('cal-sel-texto');
   if(txt) txt.textContent = `${textoFecha} a las ${hora}`;
   document.getElementById('cal-seleccionado').style.display='block';
@@ -5445,6 +5518,7 @@ function calNext(){ if(calSemanaOffset<semanasVisibles()-1){ calSemanaOffset++; 
 
 // ── Re-agenda: link de auto-reserva (misma lógica de calendario, pantalla propia) ──
 let reagCtx = null, reagOffset = 0, reagSlot = null;
+let _reagEnviando = false;  // mientras se confirma no se puede tocar otro horario
 
 // Detecta ?reagenda=TOKEN al cargar la web. El token trae los datos de una familia.
 function detectarReagenda(){
@@ -5502,31 +5576,12 @@ function agenContinuar(){
   cargarTurnosReag();
 }
 
-async function cargarTurnosReag(){
-  const loading = document.getElementById('reag-cal-loading');
-  try{ calTurnosReservados = JSON.parse(localStorage.getItem('austin_turnos')||'[]'); }catch(e){ calTurnosReservados = []; }
-  try{ calBloqueos = JSON.parse(localStorage.getItem('austin_bloqueos')||'[]'); }catch(e){ calBloqueos = calBloqueos||[]; }
-  dispRemotaDesdeCache();
-  const hayCache = calTurnosReservados.length>0;
-  if(hayCache){ if(loading) loading.style.display='none'; renderReagCal(); }
-  else if(loading) loading.style.display='block';
-  if(!DB.config.appsScriptUrl){ if(loading) loading.style.display='none'; renderReagCal(); return; }
-  const conTimeout = (pr,ms)=>Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),ms))]);
-  const [rt,rb,rd,rp] = await Promise.all([
-    conTimeout(apiCall('getTurnos',{}),8000).catch(()=>null),
-    conTimeout(apiCall('getBloqueos',{}),8000).catch(()=>null),
-    conTimeout(apiCall('getDisponibilidad',{}),8000).catch(()=>null),
-    conTimeout(apiCall('getPlantillas',{}),8000).catch(()=>null)
-  ]);
-  aplicarPlantillasRemotas(rp);
-  aplicarDispRemota(rd);
-  if(rt&&rt.ok&&rt.turnos){
-    calTurnosReservados = rt.turnos.filter(t=>t.Estado==='reservado'||t.Estado==='recordatorio_enviado');
-    try{ localStorage.setItem('austin_turnos', JSON.stringify(calTurnosReservados)); }catch(e){}
-  }
-  if(rb&&rb.ok){ calBloqueos = rb.bloqueos||[]; try{ localStorage.setItem('austin_bloqueos', JSON.stringify(calBloqueos)); }catch(e){} }
-  if(loading) loading.style.display='none';
-  renderReagCal();
+function cargarTurnosReag(){
+  reagSlot = null;
+  document.getElementById('reag-cal-seleccionado').style.display='none';
+  const btn = document.getElementById('reag-btn-confirmar');
+  if(btn){ btn.disabled=true; btn.textContent='Confirmar entrevista →'; btn.style.opacity='.5'; btn.style.cursor='not-allowed'; }
+  return cargarAgenda('reag-', renderReagCal);
 }
 
 function renderReagCal(){
@@ -5543,6 +5598,7 @@ function renderReagCal(){
   if(prevBtn) prevBtn.style.display = reagOffset<=0?'none':'';
   const nextBtn = document.getElementById('reag-cal-next');
   if(nextBtn) nextBtn.style.display = reagOffset>=semanasVisibles()-1?'none':'';
+  if(!agendaLista){ dias.innerHTML=''; return; }
   const diasConSlots = [];
   for(let d=0;d<7;d++){
     const fecha = new Date(lunes); fecha.setDate(lunes.getDate()+d);
@@ -5577,7 +5633,9 @@ function renderReagCal(){
 }
 
 function selSlotReag(fecha, hora, textoFecha){
+  if(_reagEnviando) return;
   reagSlot = {fecha, hora, texto:`${textoFecha} a las ${hora}`};
+  document.getElementById('reag-cal-error').style.display='none';
   const txt = document.getElementById('reag-cal-sel-texto');
   if(txt) txt.textContent = reagSlot.texto;
   document.getElementById('reag-cal-seleccionado').style.display='block';
@@ -5590,37 +5648,53 @@ function reagPrev(){ if(reagOffset>0){ reagOffset--; renderReagCal(); } }
 function reagNext(){ if(reagOffset<semanasVisibles()-1){ reagOffset++; renderReagCal(); } }
 
 async function confirmarReagenda(){
+  if(_reagEnviando) return;
   if(!reagCtx || !reagSlot){ toast('Seleccioná un horario','err'); return; }
+  _reagEnviando = true;
   const btn = document.getElementById('reag-btn-confirmar');
+  const errBox = document.getElementById('reag-cal-error');
+  const fallo = msg=>{
+    _reagEnviando = false;
+    if(btn){ btn.disabled=false; btn.textContent='Confirmar entrevista →'; }
+    if(errBox){ errBox.textContent=msg; errBox.style.display='block'; }
+  };
+  if(errBox) errBox.style.display='none';
   if(btn){ btn.disabled=true; btn.textContent='Confirmando...'; }
+  const slot = reagSlot, alumno = reagCtx.alumno||'';
+  const plantillas = pedirPlantillas();
+  // Igual que en el formulario largo: primero se toma el horario, después se registra.
+  const turno = await tomarTurnoPublico(slot, alumno);
+  if(turno==='ocupado'){
+    _reagEnviando = false;
+    calAviso = 'Ese horario se acaba de ocupar. Elegí otro, por favor.';
+    cargarTurnosReag();
+    return;
+  }
+  if(turno==='falla'){ fallo('No pudimos confirmar tu horario. Revisá tu conexión y tocá «Confirmar entrevista» de nuevo en unos segundos.'); return; }
   // Registro para la bandeja. Si viene del link genérico (__nuevo) no hay id todavía:
   // procesarInbox matchea por email+alumno o crea la ficha. Si es reagenda por-familia,
   // trae el id y actualiza la ficha existente.
   const rec = reagCtx.__nuevo
-    ? { __agendarNuevo:true, alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', anio:reagCtx.anio||new Date().getFullYear(), entFecha:reagSlot.fecha, entHora:reagSlot.hora }
+    ? { __agendarNuevo:true, alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', anio:reagCtx.anio||new Date().getFullYear(), entFecha:slot.fecha, entHora:slot.hora }
     // Van también padre/email/curso aunque la ficha ya exista: si el id del link no
     // matchea (link viejo, ficha recreada), procesarInbox necesita estos datos para
     // encontrar la ficha por email o, en última instancia, crearla. Sin ellos la
     // entrevista confirmada se perdía.
-    : { __reagenda:true, id:reagCtx.id, alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', anio:reagCtx.anio||'', entFecha:reagSlot.fecha, entHora:reagSlot.hora };
+    : { __reagenda:true, id:reagCtx.id, alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', anio:reagCtx.anio||'', entFecha:slot.fecha, entHora:slot.hora };
   const guardada = await enviarAInbox([rec], '');
   if(!guardada){
-    if(btn){ btn.disabled=false; btn.textContent='Confirmar entrevista →'; }
-    toast('No se pudo confirmar. Revisá tu conexión e intentá de nuevo.','err');
+    await soltarTurnoPublico(slot, alumno);
+    fallo('No pudimos registrar tu entrevista. Revisá tu conexión y tocá «Confirmar entrevista» de nuevo.');
     return;
   }
-  // Bloquear el turno server-side para que no lo tome otra familia mientras tanto.
-  calTurnosReservados.push({Fecha:reagSlot.fecha, Hora:reagSlot.hora, Estado:'reservado'});
-  try{ localStorage.setItem('austin_turnos', JSON.stringify(calTurnosReservados)); }catch(e){}
-  if(DB.config.appsScriptUrl){
-    apiCall('setBloqueo',{fecha:reagSlot.fecha, hora:reagSlot.hora, motivo:'Entrevista: '+(reagCtx.alumno||'')}).catch(()=>{});
-  }
+  await plantillas;
+  _reagEnviando = false;
   // Mail de confirmación a la familia con la nueva fecha.
-  const pseudo = { alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', entFecha:reagSlot.fecha, entHora:reagSlot.hora };
+  const pseudo = { alumno:reagCtx.alumno||'', padre:reagCtx.padre||'', email:reagCtx.email||'', curso:reagCtx.curso||'', entFecha:slot.fecha, entHora:slot.hora };
   enviarMail(pseudo, 'citado', ()=>{});
   // Pantalla de éxito
   const okTxt = document.getElementById('reag-ok-txt');
-  if(okTxt) okTxt.textContent = reagSlot.texto;
+  if(okTxt) okTxt.textContent = slot.texto;
   document.getElementById('reag-step').classList.remove('on');
   document.getElementById('reag-ok').classList.add('on');
   window.scrollTo(0,0);
@@ -5668,7 +5742,8 @@ function renderAdminCal(){
     const esHoy = fechaStr === hoy;
     const dow = fecha.getDay()||7;
     const diaN = NOMBRES[dow];
-    const entsDia = DB.postulantes.filter(p=>p.entFecha===fechaStr).sort((a,b)=>(a.entHora||'').localeCompare(b.entHora||''));
+    // Sin las futuras de casos cerrados: ese horario ya se liberó y lo puede tomar otra familia.
+    const entsDia = DB.postulantes.filter(p=>p.entFecha===fechaStr && !entrevistaCaida(p)).sort((a,b)=>(a.entHora||'').localeCompare(b.entHora||''));
     const entsHtml = entsDia.map(p=>`
       <div class="admin-cal-ent estado-${(p.entResultado||p.estado||'').replace(/\s+/g,'-')}" onclick="openDetalleEntrevista(${p.id})" title="${esc(p.alumno)} ${p.entHora||''}">
         <strong>${esc(p.entHora||'—')}</strong> ${esc(p.alumno.split(' ')[0])}
@@ -5746,7 +5821,7 @@ function renderEntAdminLista(filtro){
     return;
   }
 
-  if(filtro==='proximas'){ ps=ps.filter(p=>p.entFecha>=hoy); if(titulo) titulo.textContent='Próximas entrevistas'; }
+  if(filtro==='proximas'){ ps=ps.filter(p=>p.entFecha>=hoy && !entrevistaCaida(p)); if(titulo) titulo.textContent='Próximas entrevistas'; }
   else if(filtro==='pasadas_sin_resultado'){ ps=ps.filter(p=>p.entFecha<hoy&&!p.entResultado); if(titulo) titulo.textContent='⚠ Sin resultado'; }
   else { if(titulo) titulo.textContent='Todas las entrevistas'; }
   ps = ps.sort((a,b)=>(a.entFecha||'').localeCompare(b.entFecha||'')||(a.entHora||'').localeCompare(b.entHora||''));
@@ -5918,6 +5993,7 @@ function confirmarResultado(id){
   p.hist.push({e:nuevoEstado, f:today(), mailOk:false});
   if(obs){ p.notas = p.notas||[]; p.notas.push({txt:'[Post-entrevista] '+obs, fecha:new Date().toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'}), hora:new Date().toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})}); }
   saveDB(); resultadoSel = null; closeM();
+  if(nuevoEstado==='desiste') soltarEntrevistaFutura(p);
   enviarMailAdmin(p, nuevoEstado, function(ok, mode){
     if(ok && mode==='mailto') toast('Resultado → '+EL[nuevoEstado]+' · Abriendo correo...','info');
     else if(ok) toast('✓ Resultado → '+EL[nuevoEstado]+' · Mail enviado','ok');
@@ -5946,10 +6022,18 @@ function guardarFechaDesdeDetalle(id){
   const p=DB.postulantes.find(x=>x.id===id); if(!p) return;
   const f=document.getElementById('det-entf-'+id);
   const h=document.getElementById('det-enth-'+id);
+  if(ESTADOS_CERRADOS.indexOf(p.estado)!==-1){
+    toast('Este caso está en «'+(EL[p.estado]||p.estado)+'». Para agendarle una entrevista, primero cambiá el estado.','err');
+    return;
+  }
   const fechaVieja=p.entFecha, horaVieja=p.entHora;
   if(f&&f.value) p.entFecha=f.value;
   if(h&&h.value) p.entHora=h.value;
   if(!p.entFecha){ toast('Cargá el día de la entrevista antes de guardar','err'); return; }
+  // Un día nuevo de acá en adelante es una entrevista por hacer: el resultado que hubiera
+  // (por ejemplo «no asistió») era de la anterior. Si quedaba puesto, el sistema la daba
+  // por hecha y nadie preguntaba cómo salió.
+  if(p.entResultado && p.entFecha>=today() && (fechaVieja!==p.entFecha || horaVieja!==p.entHora)) p.entResultado='';
   // Si cambió de turno, liberar el que tenía reservado antes (si no, quedaría un
   // horario muerto en el formulario público, ahora invisible en el calendario).
   if(fechaVieja && horaVieja && (fechaVieja!==p.entFecha || horaVieja!==p.entHora)){
@@ -6065,17 +6149,107 @@ function agendarEntrevista(p, silencioso){
   }).catch(function(){});
 }
 
-// Reserva el horario para que no lo tome una familia desde el formulario público.
-// Se usa setBloqueo y no reservarTurno porque reservarTurno manda su propio mail
-// desde el Apps Script, y acá el mail lo decide quien está cargando.
+// ── HORARIOS OCUPADOS: del panel a las familias ──────────────────
+//
+// DB.bloqueos tiene dos clases de bloqueo: los que carga Admisiones a mano y los de cada
+// entrevista agendada, que se arman solos. El formulario de las familias no lee la nube:
+// ve lo que haya en la hoja "Bloqueos" del Apps Script. Estas funciones son el único
+// camino entre las dos cosas:
+//   alinearBloqueos()  deja DB.bloqueos de acuerdo con las entrevistas que hay;
+//   publicarBloqueos() deja la hoja de acuerdo con DB.bloqueos.
+//
+// Antes cada acción mandaba su propio pedido suelto y nadie miraba si había llegado. Al
+// bloquear un rango salía un pedido por día, todos juntos, y en la hoja se pisaban entre
+// sí: quedaban publicados algunos días y el panel decía igual que estaban todos. Ahora va
+// la lista entera en un solo pedido, se mira la respuesta, y si algo falta en la hoja la
+// publicación siguiente lo repone.
+
+// ¿La entrevista de esta ficha ocupa un horario?
+function entrevistaViva(p){
+  return !!(p && p.entFecha && p.entHora && !p.entResultado
+            && ESTADOS_CERRADOS.indexOf(p.estado)===-1 && p.estado!=='baja');
+}
+// Entrevista que quedó sin hacer porque el caso se cerró antes de la fecha.
+function entrevistaCaida(p){
+  return !p.entResultado && p.entFecha>=today() && ESTADOS_CERRADOS.indexOf(p.estado)!==-1;
+}
+
+// Devuelve true si cambió algo (quien llama tiene que guardar). Sólo de hoy en adelante.
+function alinearBloqueos(){
+  // Sin la nube combinada faltan entrevistas y se liberarían horarios que están tomados.
+  if(!_nubeBajada) return false;
+  const hoy = today();
+  const clave = b=>slotFecha(b)+'|'+(slotHora(b)||'*');
+  const vivas = {};
+  (DB.postulantes||[]).forEach(function(p){
+    if(!entrevistaViva(p)) return;
+    const b = {fecha:slotFecha({fecha:p.entFecha}), hora:slotHora({hora:p.entHora}), motivo:'Entrevista: '+(p.alumno||'')};
+    // Los hermanos comparten turno: con un bloqueo alcanza, y sigue mientras quede uno.
+    if(b.fecha>=hoy && !vivas[clave(b)]) vivas[clave(b)] = b;
+  });
+  const antes = DB.bloqueos||[];
+  const quedan = antes.filter(b=>slotFecha(b)<hoy || !esBloqueoEntrevista(b) || vivas[clave(b)]);
+  const hay = {}; quedan.forEach(b=>{ hay[clave(b)]=1; });
+  const faltan = Object.keys(vivas).filter(k=>!hay[k]).map(k=>vivas[k]);
+  if(quedan.length===antes.length && !faltan.length) return false;
+  DB.bloqueos = quedan.concat(faltan);
+  return true;
+}
+
+let _pubBloq = null;       // publicación en curso
+let _pubBloqOtra = false;  // hubo cambios mientras se publicaba: hay que mandar otra
+let _pubBloqPend = false;  // la última no llegó: la reintenta autoRefresh()
+function publicarBloqueos(){
+  if(!_authUser || !DB.config.appsScriptUrl) return Promise.resolve({ok:false, error:'falta la conexión con el Apps Script'});
+  if(!_nubeBajada){ _pubBloqPend = true; return Promise.resolve({ok:false, error:'todavía no se pudo leer la nube'}); }
+  if(_pubBloq){ _pubBloqOtra = true; return _pubBloq; }
+  _pubBloq = (async function(){
+    let r, sinEvento = 0;
+    do{
+      _pubBloqOtra = false;
+      const hoy = today();
+      const marca = (DB._meta && DB._meta.bloqueos) || {};
+      const borrados = (DB._del && DB._del.bloqueos) || {};
+      r = await conTimeout(apiCall('sincronizarBloqueos', {
+        quiero: (DB.bloqueos||[]).filter(b=>slotFecha(b)>=hoy).map(b=>({
+          fecha:slotFecha(b), hora:slotHora(b)||'*', motivo:b.motivo||'',
+          ts:marca[String(b.fecha||'')+'|'+String(b.hora||'*')]||0,
+          evento:!esBloqueoEntrevista(b)
+        })),
+        quitar: Object.keys(borrados).map(k=>({fecha:k.split('|')[0], hora:k.split('|')[1], ts:borrados[k]}))
+                      .filter(b=>b.fecha>=hoy)
+      }), 90000).catch(()=>null);
+      sinEvento += (r && r.sinEvento) || 0;
+    } while(_pubBloqOtra);
+    _pubBloqPend = !(r && r.ok);
+    _pubBloq = null;
+    return {ok:!_pubBloqPend, error:(r && r.error)||'el Apps Script no respondió', sinEvento};
+  })();
+  return _pubBloq;
+}
+
+function ponerAlDiaBloqueos(){
+  if(alinearBloqueos()) saveDB();
+  return publicarBloqueos();
+}
+
+// Reserva el horario para que no lo tome una familia desde el formulario público. No se
+// usa reservarTurno porque manda su propio mail desde el Apps Script, y acá el mail lo
+// decide quien está cargando.
 function bloquearTurno(fecha, hora, alumno){
   if(!fecha||!hora) return;
-  DB.bloqueos=DB.bloqueos||[];
-  if(DB.bloqueos.some(b=>b.fecha===fecha&&b.hora===hora)) return;
-  DB.bloqueos.push({fecha,hora,motivo:'Entrevista: '+(alumno||'')});
-  calBloqueos=DB.bloqueos;
-  saveDB();
-  if(DB.config.appsScriptUrl) apiCall('setBloqueo',{fecha,hora,motivo:'Entrevista: '+(alumno||'')});
+  ponerAlDiaBloqueos();
+}
+
+// El caso se cerró (o se eliminó) antes de la entrevista: el horario vuelve a ofrecerse y
+// se borra el evento del Google Calendar de Admisiones. No manda ningún mail.
+function soltarEntrevistaFutura(p){
+  if(!p || !p.entFecha || new Date(p.entFecha+'T'+(slotHora({hora:p.entHora})||'23:59')+':00') <= new Date()) return;
+  liberarTurnoEntrevista(p.entFecha, p.entHora);
+  cancelarEventoEntrevista(p.entFecha, p.entHora, 'reprogramado', p.alumno).then(function(r){
+    if(DB.config.appsScriptUrl && !(r&&r.ok))
+      toast('Quedó el evento de '+p.alumno+' en Google Calendar — borralo a mano','info');
+  });
 }
 
 // Da de baja el evento de entrevista en el Google Calendar de Admisiones. Liberar el
@@ -6098,19 +6272,13 @@ function cancelarEventoEntrevista(fecha, hora, motivo, alumno){
     .catch(function(){ return null; });
 }
 
-// Libera el turno que una entrevista tenía reservado (al reprogramarla o marcarla
-// "no asistió"). Quita el bloqueo automático local y en la hoja del Apps Script para
-// que el horario vuelva a estar disponible en el formulario público. No toca bloqueos
-// manuales ni el evento de la entrevista en Google Calendar (eso lo maneja quien llama).
+// Libera el turno que una entrevista tenía reservado (al reprogramarla, borrarla o
+// marcarla "no asistió"): el horario vuelve a ofrecerse en el formulario público, salvo
+// que un hermano siga citado ahí. Llamar DESPUÉS de cambiar la ficha. No toca bloqueos
+// manuales ni el evento en Google Calendar (eso lo maneja quien llama).
 function liberarTurnoEntrevista(fecha, hora){
   if(!fecha||!hora) return;
-  const antes = (DB.bloqueos||[]).length;
-  DB.bloqueos = (DB.bloqueos||[]).filter(b=>!(slotFecha(b)===fecha && (slotHora(b)||'')===hora && esBloqueoEntrevista(b)));
-  calBloqueos = DB.bloqueos;
-  if(antes!==DB.bloqueos.length){
-    saveDB();
-    if(DB.config.appsScriptUrl) apiCall('setBloqueo',{fecha, hora, eliminar:true});
-  }
+  ponerAlDiaBloqueos();
 }
 
 function guardarUltContacto(id){
@@ -6380,6 +6548,7 @@ async function pollEOEResults(){
         p.hist=p.hist||[];
         p.hist.push({e:'rechazado_eoe',f:today(),auto:true});
         saveDB();
+        soltarEntrevistaFutura(p);
         await marcarPipelineAvanzado(url, _authH, 'rechazado_eoe');
         mostrarNotifEOE(p,'rechazado');
 
@@ -6394,6 +6563,7 @@ async function pollEOEResults(){
         p.hist=p.hist||[];
         p.hist.push({e:'rechazado_eoe',f:today(),auto:true,via:'eoe-archivado'});
         saveDB();
+        soltarEntrevistaFutura(p);
         await marcarPipelineAvanzado(url, _authH, 'archivado');
         mostrarNotifEOE(p,'archivado');
       }
@@ -6442,6 +6612,7 @@ async function pollDGDecisiones(){
         p.hist=p.hist||[];
         p.hist.push({e:'no_queremos',f:today(),auto:true,via:'dg-mail'});
         saveDB();
+        soltarEntrevistaFutura(p);
         enviarMailAdmin(p,'no_queremos',()=>{});
         mostrarNotifEOE(p,'rechazado');
       }
@@ -6520,12 +6691,6 @@ function toggleJornada(){
 function sinFechaEntrevista(){
   sinEntrevista=true;
   calSlotSeleccionado=null;
-  const entBox=document.getElementById('fst3-ent-box');
-  const noentBox=document.getElementById('fst3-noent-box');
-  if(entBox) entBox.style.display='none';
-  if(noentBox) noentBox.style.display='block';
-  const sub=document.getElementById('fst3-sub');
-  if(sub) sub.textContent='Revisá tus datos antes de enviar.';
   fNext(2);
 }
 
@@ -6553,6 +6718,7 @@ function rechazarEOE(id){
   p.hist=p.hist||[];
   p.hist.push({e:'rechazado_eoe',f:today()});
   saveDB();
+  soltarEntrevistaFutura(p);
   toast('Caso marcado como rechazado por EOE — sin mail automático a familia','info');
   closeM(); renderDashboard();
   const pv=document.getElementById('view-pipeline'); if(pv&&pv.classList.contains('on')) renderPipeline();
@@ -8275,23 +8441,30 @@ function buildHorariosOptions_(){
 }
 
 function renderListaBloqueos(){
-  const blqs = DB.bloqueos||[];
-  // Se listan solo los bloqueos manuales. Los de entrevistas se gestionan solos
-  // (se crean al agendar y se liberan al cancelar/reprogramar), así que no se
-  // ofrecen para quitar acá — quitarlos dejaría la entrevista sin turno reservado.
-  const manuales = blqs.map((b,i)=>({b,i})).filter(x=>!esBloqueoEntrevista(x.b));
+  // Se listan solo los bloqueos manuales de hoy en adelante. Los de entrevistas se
+  // gestionan solos (se crean al agendar y se liberan al cancelar/reprogramar), así que no
+  // se ofrecen para quitar acá — quitarlos dejaría la entrevista sin turno reservado.
+  const hoy = today();
+  const manuales = (DB.bloqueos||[]).filter(b=>slotFecha(b)>=hoy && !esBloqueoEntrevista(b))
+    .sort((a,b)=>(slotFecha(a)+(slotHora(a)||'*')).localeCompare(slotFecha(b)+(slotHora(b)||'*')));
   if(manuales.length===0) return `<div style="font-size:12px;color:var(--tx3)">Sin bloqueos activos.</div>`;
-  return manuales.map(({b,i})=>`
+  return manuales.map(b=>{
+    const h = slotHora(b);
+    return `
     <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px solid var(--bd)">
-      <span>${formatFechaLinda(b.fecha)} ${b.hora||'(día completo)'} ${b.motivo?'· '+b.motivo:''}</span>
-      <button class="btn btn-ghost btn-sm" onclick="quitarBloqueo(${i})" style="color:#DC2626">✕ Quitar</button>
-    </div>`).join('');
+      <span>${esc(formatFechaLinda(slotFecha(b)))} ${!h||h==='*'?'(día completo)':esc(h)} ${b.motivo?'· '+esc(b.motivo):''}</span>
+      <button class="btn btn-ghost btn-sm" onclick="quitarBloqueo('${esc(slotFecha(b))}','${esc(h||'*')}')" style="color:#DC2626">✕ Quitar</button>
+    </div>`;
+  }).join('');
 }
 
-// Un bloqueo es "de entrevista" (automático) si su motivo arranca con "Entrevista:".
-// Estos se crean solos al agendar y no se muestran como bloqueos manuales.
+// Un bloqueo es "de entrevista" (automático) si es de un horario y su motivo arranca con
+// "Entrevista:". Se crean solos al agendar y no se muestran como bloqueos manuales. Lo que
+// se carga desde el panel va con `manual`, por si alguien escribe ese mismo motivo.
 function esBloqueoEntrevista(b){
-  return /^Entrevista:/.test((b&&b.motivo)||'');
+  if(!b || b.manual) return false;
+  const h = slotHora(b);
+  return !!h && h!=='*' && /^Entrevista:/.test(b.motivo||'');
 }
 
 // Autocompleta desde/hasta con la semana en curso (lunes a domingo).
@@ -8316,43 +8489,61 @@ function fechasEntre(desde, hasta){
   return out;
 }
 
-function guardarBloqueo(){
+async function guardarBloqueo(){
   const desde = document.getElementById('blq-fecha')?.value;
   if(!desde){ toast('Ingresá la fecha','err'); return; }
   const hasta = document.getElementById('blq-fecha-fin')?.value||'';
+  if(hasta && hasta<desde){ toast('La fecha «Hasta» es anterior a «Desde»','err'); return; }
+  if((hasta||desde) < today()){ toast('Ese período ya pasó','err'); return; }
   const hora = document.getElementById('blq-hora')?.value||'*';
-  const motivo = document.getElementById('blq-motivo')?.value||'';
+  const motivo = (document.getElementById('blq-motivo')?.value||'').trim();
   const fechas = fechasEntre(desde, hasta);
+  // Bloquear no cancela lo que ya está agendado: hay que decirlo antes, no después.
+  const citadas = DB.postulantes.filter(p=>entrevistaViva(p) && p.entFecha>=today() && fechas.includes(p.entFecha)
+                                           && (hora==='*' || slotHora({hora:p.entHora})===hora))
+    .sort((a,b)=>(a.entFecha+a.entHora).localeCompare(b.entFecha+b.entHora));
+  if(citadas.length && !confirm('En ese período ya hay '+(citadas.length>1?citadas.length+' entrevistas agendadas':'una entrevista agendada')+':\n\n'
+      +citadas.map(p=>'• '+formatFechaLinda(p.entFecha)+' '+p.entHora+' — '+p.alumno).join('\n')
+      +'\n\nBloquear NO las cancela: si no se van a hacer, hay que reprogramarlas aparte.\n\n¿Bloquear igual?')) return;
+
   DB.bloqueos = DB.bloqueos||[];
   let n=0;
   fechas.forEach(fecha=>{
-    // No duplicar un bloqueo idéntico (misma fecha y mismo alcance horario)
-    if(DB.bloqueos.some(b=>slotFecha(b)===fecha && (slotHora(b)||'*')===(hora||'*'))) return;
-    DB.bloqueos.push({fecha,hora,motivo});
-    n++;
-    if(DB.config.appsScriptUrl){
-      apiCall('setBloqueo',{fecha, hora: hora==='*'?null:hora, motivo, evento:true});
-    }
+    const ya = DB.bloqueos.find(b=>slotFecha(b)===fecha && (slotHora(b)||'*')===hora);
+    if(!ya){ DB.bloqueos.push({fecha,hora,motivo,manual:true}); n++; }
+    // Lo ocupaba una entrevista: pasa a ser un bloqueo a mano, para que el horario siga
+    // cerrado aunque después esa entrevista se reprograme.
+    else if(esBloqueoEntrevista(ya)){ ya.motivo=motivo; ya.manual=true; n++; }
   });
-  calBloqueos = DB.bloqueos; // actualizar cache local
-  saveDB();
+  if(n) saveDB();
   closeM();
   if(typeof renderAdminCal==='function') renderAdminCal();
-  toast(n===0?'Ese período ya estaba bloqueado':(n>1?`${n} días bloqueados`:'Día/horario bloqueado correctamente'),'ok');
+  const que = n===0 ? 'Ese período ya estaba bloqueado' : (fechas.length>1 ? n+' días bloqueados' : (hora==='*'?'Día bloqueado':'Horario bloqueado'));
+  toast(que+' · Avisando al formulario de las familias…','info');
+  // Se publica siempre, aunque ya figurara bloqueado: es lo que repone un día que el
+  // panel tenía cargado y a la hoja nunca había llegado.
+  avisarPublicacionBloqueos(que+' — las familias ya no pueden reservar ahí', await publicarBloqueos());
 }
 
-function quitarBloqueo(i){
-  if(!DB.bloqueos||!DB.bloqueos[i]) return;
-  const b = DB.bloqueos[i];
-  if(DB.config.appsScriptUrl){
-    apiCall('setBloqueo',{fecha:b.fecha, hora:b.hora||'*', eliminar:true, evento:true});
-  }
-  DB.bloqueos.splice(i,1);
-  calBloqueos = DB.bloqueos;
-  saveDB();
+// Dice lo que pasó de verdad: guardado en el panel y publicado a las familias son dos
+// cosas distintas, y si falta la segunda el día se sigue ofreciendo.
+function avisarPublicacionBloqueos(msgOk, r){
+  if(!r.ok) toast('⚠ Quedó guardado en el panel, pero todavía NO llegó al formulario de las familias ('+r.error+'). Se reintenta solo cada minuto mientras el panel esté abierto.','err');
+  else if(r.sinEvento) toast(msgOk+'. No se pudo anotar en el Google Calendar de Admisiones.','info');
+  else toast(msgOk,'ok');
+}
+
+// Por fecha y hora, no por posición: la lista puede cambiar con el refresco automático
+// mientras el modal está abierto, y se terminaba quitando el bloqueo de al lado.
+async function quitarBloqueo(fecha, hora){
+  const antes = (DB.bloqueos||[]).length;
+  DB.bloqueos = (DB.bloqueos||[]).filter(b=>!(slotFecha(b)===fecha && (slotHora(b)||'*')===hora && !esBloqueoEntrevista(b)));
+  if(DB.bloqueos.length!==antes) saveDB();
+  if(alinearBloqueos()) saveDB();   // si ahí hay una entrevista, el horario sigue ocupado
   const lista=document.getElementById('blq-lista'); if(lista) lista.innerHTML = renderListaBloqueos();
   if(typeof renderAdminCal==='function') renderAdminCal();
-  toast('Bloqueo eliminado','ok');
+  toast('Bloqueo quitado · Avisando al formulario de las familias…','info');
+  avisarPublicacionBloqueos('Bloqueo quitado — las familias lo vuelven a ver disponible', await publicarBloqueos());
 }
 
 // ── Recordatorios (avisos manuales del calendario, sin acción de sistema) ──
@@ -8498,8 +8689,8 @@ function closeMBg(e){ if(e.target===document.getElementById('ov')) closeM(); }
 // INIT
 // ═══════════════════════════
 loadDB();
-// Inicializar bloqueos en cache local
-calBloqueos = DB.bloqueos||[];
+// Copias viejas de turnos y bloqueos: ya no se usan, y traían nombres de familias.
+try{ localStorage.removeItem('austin_turnos'); localStorage.removeItem('austin_bloqueos'); }catch(e){}
 // Levanta de cache la disponibilidad publicada y deja escritos los textos de duración.
 // Tiene que ser acá y no sólo al cargar el calendario: la pantalla de ?agendar=1 muestra
 // "Dura aproximadamente 1 hora" antes de pedirle nada al Apps Script, y sin esto el

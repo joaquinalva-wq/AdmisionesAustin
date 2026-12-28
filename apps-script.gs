@@ -22,7 +22,7 @@ const MAIL_LOGO = 'https://admisionesaustin.com.ar/logo-email.png';
 
 // Marca de versión: sirve para confirmar que la implementación se publicó.
 // Al abrir la URL del script con ?action=ping tiene que aparecer este valor.
-const API_VERSION = '2026-11-25-v12-plantillas';
+const API_VERSION = '2026-12-28-v13-bloqueos';
 
 // ── Calendario ────────────────────────────────────────────────
 const CAL_ADMISIONES        = 'admisiones@austinebs-ah.edu.ar';
@@ -149,6 +149,29 @@ function appendFilaTexto_(sh, fila, colsTexto) {
   });
   sh.getRange(r, 1, 1, fila.length).setValues([fila]);
   return r;
+}
+
+/**
+ * Ejecuta `fn` con la planilla reservada para esta sola ejecución.
+ *
+ * appendFilaTexto_ calcula "última fila + 1" y escribe ahí. Si dos pedidos entran a la
+ * vez, los dos calculan LA MISMA fila y el segundo pisa al primero. Pasó de verdad:
+ * Admisiones bloqueó un rango de enero, el panel mandó un pedido por día todos juntos y
+ * en la hoja quedaron dos días sueltos; los demás se los seguía ofreciendo a las familias.
+ * Todo lo que escriba en Bloqueos tiene que pasar por acá.
+ *
+ * El flush va antes de soltar el candado: sin eso el que sigue puede leer la hoja vieja.
+ */
+function conCandado_(fn) {
+  const candado = LockService.getScriptLock();
+  candado.waitLock(20000);
+  try {
+    const r = fn();
+    SpreadsheetApp.flush();
+    return r;
+  } finally {
+    candado.releaseLock();
+  }
 }
 
 /***********************
@@ -410,6 +433,8 @@ function handleAPI_(e) {
       case 'cancelarTurno': result = cancelarTurno_(data); break;
       case 'getBloqueos':   result = getBloqueos_(); break;
       case 'setBloqueo':    result = setBloqueo_(data); break;
+      case 'sincronizarBloqueos': result = sincronizarBloqueos_(data); break;
+      case 'tomarTurno':    result = tomarTurno_(data); break;
       case 'getDisponibilidad': result = getDisponibilidad_(); break;
       case 'setDisponibilidad': result = setDisponibilidad_(data); break;
       case 'getPlantillas': result = getPlantillas_(); break;
@@ -436,13 +461,12 @@ function getTurnos_() {
   const turnos = rows.slice(1)
     .map(r => { const o = {}; headers.forEach((h,i) => o[h] = r[i]); return o; })
     .filter(t => t.ID)
-    .map(t => {
-      // El panel compara contra "yyyy-MM-dd" y "HH:mm". Se normaliza acá para
-      // que también funcionen las filas viejas guardadas como fecha real.
-      t.Fecha = aFecha_(t.Fecha);
-      t.Hora  = aHora_(t.Hora);
-      return t;
-    });
+    // El panel compara contra "yyyy-MM-dd" y "HH:mm". Se normaliza acá para
+    // que también funcionen las filas viejas guardadas como fecha real.
+    // Sólo estos tres campos: esta respuesta la puede leer cualquiera sin login, y antes
+    // salían también nombre, mail y teléfono de cada familia. Al calendario le alcanza
+    // con saber qué horario está tomado.
+    .map(t => ({ Fecha: aFecha_(t.Fecha), Hora: aHora_(t.Hora), Estado: t.Estado }));
   return { ok: true, turnos };
 }
 
@@ -569,42 +593,172 @@ function getBloqueos_() {
   const bloqueos = rows.slice(1)
     .map(r => { const o = {}; headers.forEach((h,i) => o[h] = r[i]); return o; })
     .filter(b => b.Fecha)
-    .map(b => {
-      b.Fecha = aFecha_(b.Fecha);
-      b.Hora  = aHora_(b.Hora);
-      return b;
-    });
+    // Sin el Motivo: es de uso interno y ahí va el nombre del alumno entrevistado.
+    .map(b => ({ Fecha: aFecha_(b.Fecha), Hora: aHora_(b.Hora) }));
   return { ok: true, bloqueos };
 }
 
+/** Clave de una fila de Bloqueos. Hora vacía y "*" son lo mismo: día completo. */
+function claveBloqueo_(fecha, hora) {
+  return aFecha_(fecha) + '|' + (aHora_(hora) || '*');
+}
+
+/**
+ * Agrega o quita UN bloqueo.
+ *
+ * Al quitar se borra exactamente la fila pedida. Antes, quitar un día completo ("*")
+ * borraba todas las filas de esa fecha, incluidas las reservas de entrevistas: esos
+ * horarios volvían a ofrecerse estando tomados.
+ *
+ * Si al quitar viene `motivo`, sólo se borra la fila que tenga ese motivo. Lo usa el
+ * formulario público para soltar su propio turno sin poder tocar el de otra familia.
+ */
 function setBloqueo_(data) {
-  const sh = getOrCreate_(SHEET_BLOQUEOS, COLS_BLOQUEOS);
   const fecha = aFecha_(data.fecha);
   const hora  = data.hora ? aHora_(data.hora) : '*';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { ok: false, error: 'Falta la fecha' };
+  const clave = claveBloqueo_(fecha, hora);
 
-  if (data.eliminar) {
+  conCandado_(function () {
+    const sh = getOrCreate_(SHEET_BLOQUEOS, COLS_BLOQUEOS);
     const rows = sh.getDataRange().getValues();
+    let existe = false;
     for (let i = rows.length - 1; i >= 1; i--) {
-      if (aFecha_(rows[i][0]) === fecha &&
-          (hora === '*' || aHora_(rows[i][1]) === hora)) {
-        sh.deleteRow(i + 1);
-      }
+      if (claveBloqueo_(rows[i][0], rows[i][1]) !== clave) continue;
+      if (!data.eliminar) { existe = true; break; }
+      if (data.motivo && String(rows[i][2]) !== String(data.motivo)) continue;
+      sh.deleteRow(i + 1);
     }
-    if (data.evento) borrarEventoBloqueo_(fecha, hora);
-    return { ok: true };
-  }
-
-  // No duplicar la fila si ya estaba bloqueado
-  const rows = sh.getDataRange().getValues();
-  let existe = false;
-  for (let i = 1; i < rows.length; i++) {
-    if (aFecha_(rows[i][0]) === fecha && aHora_(rows[i][1]) === hora) { existe = true; break; }
-  }
-  if (!existe) appendFilaTexto_(sh, [fecha, hora, data.motivo || '', new Date().toISOString()], [1, 2]);
+    if (!data.eliminar && !existe) {
+      appendFilaTexto_(sh, [fecha, hora, data.motivo || '', new Date().toISOString()], [1, 2, 3]);
+    }
+  });
 
   // Evento en el Google Calendar de Admisiones (idempotente por su propia marca)
-  if (data.evento) crearEventoBloqueo_(fecha, hora, data.motivo || '');
+  if (data.evento) {
+    if (data.eliminar) borrarEventoBloqueo_(fecha, hora);
+    else crearEventoBloqueo_(fecha, hora, data.motivo || '');
+  }
   return { ok: true };
+}
+
+/**
+ * Deja la hoja igual que el panel, en un solo pedido.
+ *
+ * data.quiero: [{fecha, hora, motivo, ts, evento}] todo lo que tiene que estar bloqueado
+ * data.quitar: [{fecha, hora, ts}] lo que el panel sabe que se desbloqueó, y cuándo
+ *
+ * Se agrega lo que falta. Sólo se borra lo que el panel desbloqueó a propósito, y siempre
+ * que la fila sea anterior a ese desbloqueo: una familia que tomó el horario DESPUÉS no
+ * se toca, aunque el panel todavía no la haya incorporado. Por eso no se reescribe la
+ * hoja entera como en Disponibilidad — acá también escriben las familias.
+ */
+function sincronizarBloqueos_(data) {
+  const valida = function (b) { return b && /^\d{4}-\d{2}-\d{2}$/.test(aFecha_(b.fecha)); };
+  const quiero = {}, quitar = {};
+  ((data && data.quiero) || []).filter(valida).forEach(function (b) { quiero[claveBloqueo_(b.fecha, b.hora)] = b; });
+  ((data && data.quitar) || []).filter(valida).forEach(function (b) { quitar[claveBloqueo_(b.fecha, b.hora)] = Number(b.ts) || 0; });
+
+  const altas = [], bajas = [];
+  conCandado_(function () {
+    const sh = getOrCreate_(SHEET_BLOQUEOS, COLS_BLOQUEOS);
+    const rows = sh.getDataRange().getValues();
+    const enHoja = {};
+    for (let i = rows.length - 1; i >= 1; i--) {
+      if (!rows[i][0]) continue;
+      const k = claveBloqueo_(rows[i][0], rows[i][1]);
+      const creado = new Date(rows[i][3]).getTime() || 0;
+      if (!quiero[k] && quitar[k] && creado <= quitar[k]) {
+        sh.deleteRow(i + 1);
+        bajas.push({ fecha: aFecha_(rows[i][0]), hora: aHora_(rows[i][1]) || '*', motivo: String(rows[i][2] || '') });
+      } else {
+        enHoja[k] = true;
+      }
+    }
+    Object.keys(quiero).sort().forEach(function (k) { if (!enHoja[k]) altas.push(quiero[k]); });
+    if (altas.length) {
+      const filas = altas.map(function (b) {
+        // La fecha de alta es la del panel, no la de ahora: es la que después se compara
+        // contra el momento en que se desbloqueó.
+        const creado = new Date(Number(b.ts) || Date.now()).toISOString();
+        return [aFecha_(b.fecha), aHora_(b.hora) || '*', b.motivo || '', creado];
+      });
+      const r = sh.getLastRow() + 1;
+      sh.getRange(r, 1, filas.length, 3).setNumberFormat('@');
+      sh.getRange(r, 1, filas.length, COLS_BLOQUEOS.length).setValues(filas);
+    }
+  });
+
+  // Los eventos van con el candado ya suelto: Google Calendar es lento y ninguna familia
+  // tiene que esperar por esto para reservar.
+  const conEvento = altas.filter(function (b) { return b.evento; });
+  let sinEvento = 0;
+  if (conEvento.length) {
+    const marcas = marcasDeBloqueos_();
+    conEvento.forEach(function (b) {
+      if (!crearEventoBloqueo_(b.fecha, b.hora, b.motivo || '', marcas)) sinEvento++;
+    });
+  }
+  bajas.forEach(function (b) {
+    if (!/^Entrevista:/.test(b.motivo)) borrarEventoBloqueo_(b.fecha, b.hora);
+  });
+  return { ok: true, agregados: altas.length, quitados: bajas.length, sinEvento: sinEvento };
+}
+
+/**
+ * Una familia toma un horario desde el formulario público.
+ *
+ * Revisa y reserva en el mismo paso, con la hoja reservada: si dos familias eligen el
+ * mismo turno a la vez, una lo obtiene y a la otra se le avisa. Antes nadie volvía a
+ * mirar si el horario seguía libre: bastaba con tener la página abierta desde antes de
+ * que Admisiones bloqueara el día.
+ *
+ * Es repetible: si la misma familia reintenta (se le cortó internet), vuelve a dar ok.
+ */
+function tomarTurno_(data) {
+  const fecha = aFecha_(data.fecha);
+  const hora  = aHora_(data.hora);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || !/^\d{2}:\d{2}$/.test(hora)) {
+    return { ok: false, error: 'Falta fecha u hora' };
+  }
+  const motivo  = 'Entrevista: ' + String(data.alumno || '');
+  const ocupado = { ok: false, ocupado: true, error: 'Ese horario ya no está disponible' };
+
+  return conCandado_(function () {
+    if (fecha < Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd')) return ocupado;
+
+    const sh = getOrCreate_(SHEET_BLOQUEOS, COLS_BLOQUEOS);
+    const rows = sh.getDataRange().getValues();
+    let propio = false;
+    for (let i = 1; i < rows.length; i++) {
+      if (aFecha_(rows[i][0]) !== fecha) continue;
+      const h = aHora_(rows[i][1]) || '*';
+      if (h === '*') return ocupado;
+      if (h !== hora) continue;
+      if (String(rows[i][2]) !== motivo) return ocupado;
+      propio = true;
+    }
+
+    const tomado = getTurnos_().turnos.some(function (t) {
+      return t.Fecha === fecha && t.Hora === hora &&
+             (t.Estado === 'reservado' || t.Estado === 'recordatorio_enviado');
+    });
+    if (tomado) return ocupado;
+
+    // El horario tiene que seguir en la oferta. Con la hoja vacía mandan los horarios de
+    // arranque del sitio, que acá no se conocen: en ese caso no se controla.
+    const d = getDisponibilidad_();
+    if (Object.keys(d.disponibilidad).length) {
+      const f = fecha.split('-');
+      const dow = new Date(Number(f[0]), Number(f[1]) - 1, Number(f[2])).getDay() || 7;
+      const oferta = (d.disponibilidad[dow] || []).map(function (x) { return x.hora; })
+        .concat(d.dispExtra[fecha] || []);
+      if (oferta.indexOf(hora) === -1) return ocupado;
+    }
+
+    if (!propio) appendFilaTexto_(sh, [fecha, hora, motivo, new Date().toISOString()], [1, 2, 3]);
+    return { ok: true };
+  });
 }
 
 // ── DISPONIBILIDAD ─────────────────────────────────────────────
@@ -780,14 +934,32 @@ function marcaBloqueo_(fecha, hora) {
   return 'AEBS-BLOQ[' + aFecha_(fecha) + '|' + h + ']';
 }
 
-// Crea el evento de bloqueo en el calendario de Admisiones. Idempotente: si ya existe
-// (misma fecha y alcance horario), no lo duplica.
-function crearEventoBloqueo_(fecha, hora, motivo) {
+// Marcas de todos los bloqueos que ya tienen evento, en una sola consulta. Al bloquear un
+// mes entero, buscar día por día era una consulta al calendario por cada uno.
+function marcasDeBloqueos_() {
+  const marcas = {};
   try {
     const cal = calAdmisiones_();
-    if (!cal) return;
+    const hoy = new Date();
+    const desde = new Date(hoy.getTime() - 120 * 24 * 3600 * 1000);
+    const hasta = new Date(hoy.getTime() + 500 * 24 * 3600 * 1000);
+    cal.getEvents(desde, hasta, { search: 'AEBS' }).forEach(function (ev) {
+      const m = String(ev.getDescription() || '').match(/AEBS-BLOQ\[[^\]]*\]/);
+      if (m) marcas[m[0]] = true;
+    });
+  } catch (_) { return null; }
+  return marcas;
+}
+
+// Crea el evento de bloqueo en el calendario de Admisiones. Idempotente: si ya existe
+// (misma fecha y alcance horario), no lo duplica. `marcas` es opcional: la lista de los
+// que ya existen, para no volver a consultarla. Devuelve si el evento quedó creado.
+function crearEventoBloqueo_(fecha, hora, motivo, marcas) {
+  try {
+    const cal = calAdmisiones_();
+    if (!cal) return false;
     const marca = marcaBloqueo_(fecha, hora);
-    if (buscarEventoAlumno_(cal, marca)) return;
+    if (marcas ? marcas[marca] : buscarEventoAlumno_(cal, marca)) return true;
     const f = aFecha_(fecha).split('-');
     const esDia = (!hora || hora === '*' || hora === '');
     const titulo = '🚫 BLOQUEADO' + (motivo ? ' — ' + motivo : '');
@@ -806,7 +978,8 @@ function crearEventoBloqueo_(fecha, hora, motivo) {
       const fin = new Date(inicio.getTime() + duracionEntrevista_() * 60000);
       cal.createEvent(titulo, inicio, fin, { description: detalle });
     }
-  } catch (_) {}
+    return true;
+  } catch (_) { return false; }
 }
 
 // Borra el evento de bloqueo del calendario de Admisiones.
