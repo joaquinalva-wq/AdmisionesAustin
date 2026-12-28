@@ -35,7 +35,7 @@ de postulaciones.
 | **El sistema** | `docs/index.html` | `git push` → GitHub Pages (rama `main`, carpeta `/docs`) → `admisionesaustin.com.ar` (~1 min) |
 | **Datos** (postulantes, padrón, entrevistas, plantillas, tarifas, config) | Firestore, proyecto `eoe-aebs`, colección `admisiones-db`, documento `v2` | Lo escribe el panel. **Nunca está en el repo.** |
 | **Reglas de Firestore** | `firestore.rules` — fuente de verdad de los DOS sistemas (Admisiones y EOE) | Se publican **a mano** desde la consola de Firebase. Leer el encabezado del archivo antes de tocarlo: hay un acuerdo de aviso previo con el EOE. |
-| **Mails + turnos del formulario público** | Google Apps Script, cuenta `austinebs-ah.edu.ar` | `apps-script.gs` en el repo es **copia de referencia**, no se deploya desde acá. Se pega en script.google.com y se publica como "versión nueva". |
+| **Mails + turnos del formulario público** | Google Apps Script, proyecto **"Autom Admisiones"** de la cuenta de Admisiones (`austinebs-ah.edu.ar`). "Prueba Admisiones" es una copia: publicar ahí no cambia nada | `apps-script.gs` en el repo es **copia de referencia**, no se deploya desde acá. Se pega en script.google.com y se publica como "versión nueva". |
 | **Manual del staff** | `Manual del Sistema de Admisiones — Austin EBS.html` | Se abre local, no está publicado |
 | **Logo de los mails** | `docs/logo-email.png` | Servido por Pages |
 

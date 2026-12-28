@@ -1,3 +1,4 @@
+- [Estado actual y pendientes](estado-actual.md) — en que quedo el proyecto; leerlo primero al retomar, y actualizarlo al cerrar
 - [Datos de produccion en Firestore](datos-produccion-firestore.md) — los postulantes no estan en el repo; desde la CLI da 403, la via es el export CSV
 - [STAFF_EMAILS vive en dos lugares](staff-emails-doble-lugar.md) — habilitar a alguien solo en el HTML lo deja entrar pero sin poder guardar
 - [Limite de tamano en la bandeja](inbox-limite-tamano.md) — cargas masivas hay que partirlas en lotes de ~12 registros o dan 403

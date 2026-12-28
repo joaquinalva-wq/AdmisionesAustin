@@ -6,6 +6,12 @@ Pensado para Windows 11 + PowerShell, que es donde se viene trabajando.
 El orden importa: cada paso termina con **cómo verificar que quedó bien**. Si un paso no
 verifica, no seguir al siguiente — arrastra el problema.
 
+**Qué viaja y qué no.** Conectar GitHub no alcanza: hay que clonar **dos** repos, éste y el de
+configuración personal de Claude (paso 4). La cuenta de Claude no trae ni los archivos ni las
+conversaciones anteriores; lo que hace falta para seguir está en `.memoria/estado-actual.md`.
+
+**Antes de dejar una computadora**, pushear los dos repos: lo que no se pusheó, no existe en la otra.
+
 ---
 
 ## 0. Lo primero: qué es este repo
@@ -61,7 +67,7 @@ Verificar:
 git log --oneline -5; (Get-Item docs\index.html).Length
 ```
 
-Tiene que mostrar los últimos commits y un tamaño de unos 858.000 bytes. Si dice 0 o unos
+Tiene que mostrar los últimos commits y un tamaño de unos 870.000 bytes. Si dice 0 o unos
 pocos KB, el clone quedó a medias.
 
 ---
@@ -84,6 +90,12 @@ Después, para que `git push` use esa credencial:
 gh auth setup-git
 ```
 
+Y la identidad con la que se firman los commits (sin esto, el primer commit falla):
+
+```powershell
+git config --global user.name "Joaquin Alva"; git config --global user.email "TU-MAIL-DE-GITHUB"
+```
+
 Verificar:
 
 ```powershell
@@ -96,11 +108,23 @@ Si aparecen varias cuentas, la que manda es la que dice *active*; se cambia con
 
 ---
 
-## 4. Restaurar la memoria del proyecto
+## 4. Restaurar la configuración y la memoria de Claude
 
-Las lecciones acumuladas (`.memoria/`) son 19 archivos con cada error que ya se cometió una
-vez. Claude Code no las lee del repo: las busca en el perfil del usuario de la máquina. Hay
-que enlazarlas una sola vez, **parado en la raíz del repo**:
+**Primero, la configuración personal** (preferencias, lecciones generales, comandos y skills).
+Está en el repo **privado** `joaquinalva-wq/claude-config`, así que el paso 3 tiene que estar
+hecho. En una computadora nueva, después de abrir Claude Code una vez:
+
+```powershell
+cd $env:USERPROFILE\.claude; git init; git remote add origin https://github.com/joaquinalva-wq/claude-config.git; git fetch origin; git checkout -f main
+```
+
+Verificar: `Test-Path $env:USERPROFILE\.claude\memory\lessons.md` tiene que decir `True`.
+El detalle (plugins, conectores) está en el `README.md` de ese repo.
+
+**Después, la memoria del proyecto.** Volver a la carpeta del repo (`cd C:\dev\AdmisionesAustin`).
+Las lecciones acumuladas (`.memoria/`) guardan cada error que ya se cometió una vez. Claude
+Code no las lee del repo: las busca en el perfil del usuario de la máquina. Hay que
+enlazarlas una sola vez, **parado en la raíz del repo**:
 
 ```powershell
 $slug = (Get-Location).Path -replace '[:\\ ]','-'; $dest = "$env:USERPROFILE\.claude\projects\$slug\memory"; if (Test-Path $dest) { Move-Item $dest "$dest.bak" }; New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null; cmd /c mklink /J "$dest" "$((Get-Location).Path)\.memoria"
@@ -130,10 +154,10 @@ El detalle completo, y qué hacer si el slug no coincide, está en
 **Los tests** (no necesitan internet ni credenciales):
 
 ```powershell
-node tests\test_fecha.js
+node tests\test_fecha.js; node tests\test_bloqueos.js
 ```
 
-Tiene que terminar en `37 ok · 0 fallas`.
+Tienen que terminar en `37 ok · 0 fallas` y `44 ok · 0 fallas`.
 
 **El sistema en el navegador**: dentro de Claude Code, `preview_start {name:"admisiones"}`
 levanta el sitio en `localhost:5500` usando `.claude\launch.json`, que ya está versionado.
@@ -159,7 +183,7 @@ editar pero no administrar.**
 | Qué | Para qué | Dueño |
 |---|---|---|
 | **Cuenta `@austinebs-ah.edu.ar`** | entrar al panel, y es dueña de casi todo lo de abajo | Workspace del colegio |
-| **Google Apps Script** | mails, turnos, plantillas, tarifas | esa cuenta |
+| **Google Apps Script** | mails, turnos, plantillas, tarifas. Proyecto **"Autom Admisiones"** (no "Prueba Admisiones") | la cuenta de Admisiones |
 | **Firebase `eoe-aebs`** | los datos (`admisiones-db/v2`) y las reglas | esa cuenta |
 | **Dominio `admisionesaustin.com.ar`** | DNS apuntando a GitHub Pages | registrador |
 | **Cuenta `joaquinalva-wq`** | dueña del repo | personal |
@@ -167,11 +191,9 @@ editar pero no administrar.**
 El panel sólo abre con una cuenta que esté en `STAFF_EMAILS` **y** en `firestore.rules`
 (las dos, ver *Trampas conocidas* en `CLAUDE.md`).
 
-También quedan en la máquina vieja, y no están en este repo:
+También quedan en la máquina vieja, y no están en ningún repo:
 
-- `~/.claude/CLAUDE.md` — las preferencias globales de trabajo (idioma, estilo, entorno).
-  Conviene copiarlo o reescribirlo; sin eso Claude arranca con los defaults.
-- `~/.claude/memory/` — la memoria global, que no es de este proyecto.
+- Las conversaciones anteriores con Claude Code.
 - `.claude/settings.local.json` — los permisos de *esa* computadora. No se versiona a
   propósito. En la máquina nueva se vuelven a conceder sobre la marcha.
 
@@ -202,8 +224,9 @@ Apps Script. Está explicado en `CLAUDE.md` → *El patrón de publicación*.
 - [ ] `git`, `node`, `gh` instalados y respondiendo
 - [ ] Repo clonado fuera de OneDrive
 - [ ] `gh auth status` dice `joaquinalva-wq`, activa
+- [ ] `claude-config` restaurado en `~/.claude`
 - [ ] Junction de `.memoria` verificado con `Get-Item`
-- [ ] `node tests\test_fecha.js` → 37 ok
+- [ ] `node tests\test_fecha.js` → 37 ok, y `node tests\test_bloqueos.js` → 44 ok
 - [ ] El sitio levanta en `localhost:5500`
 - [ ] Acceso a la cuenta `@austinebs-ah.edu.ar` confirmado
 - [ ] Un commit de prueba llegó a `admisionesaustin.com.ar`

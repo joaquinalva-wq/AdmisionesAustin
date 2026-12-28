@@ -1,0 +1,5 @@
+# Todos los archivos de texto con finales de línea LF, en cualquier computadora.
+# Sin esto, Git para Windows los pasa a CRLF al clonar y fallan los tests, que leen
+# funciones de docs/index.html y apps-script.gs buscando saltos de línea.
+* text=auto eol=lf
+*.png binary
